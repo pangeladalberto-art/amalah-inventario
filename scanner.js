@@ -14,6 +14,95 @@
 
   const CAMERA_START_TIMEOUT_MS = 9000;
   const VIDEO_READY_TIMEOUT_MS = 3800;
+  const PREFERRED_CAMERA_STORAGE_KEY = "amalah_scanner_preferred_lens_v1";
+  const NATIVE_BARCODE_FORMATS = [
+    "ean_13",
+    "ean_8",
+    "upc_a",
+    "upc_e",
+    "code_128",
+    "code_39",
+    "itf",
+    "qr_code",
+    "data_matrix",
+  ];
+  const NATIVE_SCAN_INTERVAL_MS = 150;
+  const HD_ASSIST_INTERVAL_MS = 450;
+
+  function computeBarcodeQrbox(viewfinderWidth, viewfinderHeight) {
+    const vw = Math.max(50, Math.floor(Number(viewfinderWidth) || 300));
+    const vh = Math.max(50, Math.floor(Number(viewfinderHeight) || 260));
+    return {
+      width: Math.min(vw, Math.max(50, Math.floor(vw * 0.85))),
+      height: Math.min(vh, Math.max(50, Math.floor(vh * 0.4))),
+    };
+  }
+
+  function loadPreferredCamera() {
+    try {
+      const storage = global.localStorage;
+      if (!storage || typeof storage.getItem !== "function") return null;
+      const raw = storage.getItem(PREFERRED_CAMERA_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      const id = typeof parsed.id === "string" ? parsed.id.trim() : "";
+      const label = typeof parsed.label === "string" ? parsed.label.trim() : "";
+      const index = Number.isInteger(parsed.index) && parsed.index >= 0 ? parsed.index : -1;
+      if (!id && !label && index < 0) return null;
+      return { id, label, index };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function savePreferredCamera({ id = "", label = "", index = -1 } = {}) {
+    try {
+      const storage = global.localStorage;
+      if (!storage || typeof storage.setItem !== "function") return false;
+      const cleanId = typeof id === "string" ? id.trim() : "";
+      const cleanLabel = typeof label === "string" ? label.trim() : "";
+      const cleanIndex = Number.isInteger(index) && index >= 0 ? index : -1;
+      if (!cleanId && !cleanLabel && cleanIndex < 0) return false;
+      storage.setItem(
+        PREFERRED_CAMERA_STORAGE_KEY,
+        JSON.stringify({ id: cleanId, label: cleanLabel, index: cleanIndex })
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function clearPreferredCamera() {
+    try {
+      const storage = global.localStorage;
+      if (storage && typeof storage.removeItem === "function") {
+        storage.removeItem(PREFERRED_CAMERA_STORAGE_KEY);
+      }
+    } catch (_) {
+      // Ignorar
+    }
+  }
+
+  function resolvePreferredCamera(cameras, saved) {
+    if (!Array.isArray(cameras) || cameras.length === 0 || !saved) return null;
+    if (saved.id) {
+      const byId = cameras.find((c) => c && c.id === saved.id);
+      if (byId) return byId;
+    }
+    if (saved.label) {
+      const targetLabel = saved.label.trim().toLowerCase();
+      const byLabel = cameras.find(
+        (c) => c && typeof c.label === "string" && c.label.trim().toLowerCase() === targetLabel
+      );
+      if (byLabel) return byLabel;
+    }
+    if (Number.isInteger(saved.index) && saved.index >= 0 && saved.index < cameras.length) {
+      return cameras[saved.index] || null;
+    }
+    return null;
+  }
 
   function extractErrorInfo(err) {
     if (!err) {
@@ -230,6 +319,11 @@
       this._applyingConstraint = false;
       this._pendingFocusDistance = null;
       this._refocusTimer = null;
+      this._nativeRafId = null;
+      this._nativeIntervalId = null;
+      this._hdAssistIntervalId = null;
+      this._hdCanvas = null;
+      this._nativeDetector = null;
       this._attemptId = 0;
       this.onDetected = null;
       this.onStatusChange = null;
@@ -544,6 +638,39 @@
       }
     }
 
+    _normalizeVideoStyles(mount, video) {
+      try {
+        if (mount && mount.style) {
+          mount.style.width = "100%";
+          mount.style.height = "100%";
+          mount.style.padding = "0";
+          mount.style.margin = "0";
+          mount.style.border = "none";
+        }
+        if (mount && typeof mount.querySelectorAll === "function") {
+          mount.querySelectorAll("div").forEach((div) => {
+            if (!div || div.id === "qr-shaded-region" || !div.style) return;
+            div.style.width = "100%";
+            div.style.height = "100%";
+            div.style.padding = "0";
+            div.style.margin = "0";
+            div.style.border = "none";
+          });
+        }
+        if (video && video.style) {
+          video.style.width = "100%";
+          video.style.height = "100%";
+          video.style.maxHeight = "none";
+          video.style.padding = "0";
+          video.style.margin = "0";
+          video.style.display = "block";
+          video.style.objectFit = "cover";
+        }
+      } catch (_) {
+        // Ignorar en entornos mock sin style
+      }
+    }
+
     async _ensureVideoRendering(attemptId) {
       const mount = global.document && global.document.getElementById(this.elementId);
       if (!mount) return;
@@ -559,6 +686,7 @@
           video.setAttribute("playsinline", "true");
           video.setAttribute("webkit-playsinline", "true");
           video.setAttribute("muted", "");
+          this._normalizeVideoStyles(mount, video);
           if (video.paused) {
             video.play().catch(() => {});
           }
@@ -577,6 +705,205 @@
       }
     }
 
+    async _createNativeBarcodeDetector() {
+      if (typeof global.BarcodeDetector !== "function") return null;
+      if (this._nativeDetector) return this._nativeDetector;
+
+      let formats = NATIVE_BARCODE_FORMATS;
+      try {
+        if (typeof global.BarcodeDetector.getSupportedFormats === "function") {
+          const supported = await global.BarcodeDetector.getSupportedFormats();
+          if (Array.isArray(supported) && supported.length > 0) {
+            const filtered = NATIVE_BARCODE_FORMATS.filter((f) => supported.includes(f));
+            if (filtered.length > 0) formats = filtered;
+          }
+        }
+      } catch (_) {
+        // Usar lista por defecto si getSupportedFormats falla
+      }
+
+      try {
+        this._nativeDetector = new global.BarcodeDetector({ formats });
+        return this._nativeDetector;
+      } catch (_) {
+        try {
+          this._nativeDetector = new global.BarcodeDetector();
+          return this._nativeDetector;
+        } catch (_) {
+          return null;
+        }
+      }
+    }
+
+    _stopParallelLiveDetection() {
+      if (this._nativeRafId !== null) {
+        try {
+          if (typeof global.cancelAnimationFrame === "function") {
+            global.cancelAnimationFrame(this._nativeRafId);
+          }
+        } catch (_) {
+          // Ignorar
+        }
+        this._nativeRafId = null;
+      }
+      if (this._nativeIntervalId !== null) {
+        clearInterval(this._nativeIntervalId);
+        this._nativeIntervalId = null;
+      }
+      if (this._hdAssistIntervalId !== null) {
+        clearInterval(this._hdAssistIntervalId);
+        this._hdAssistIntervalId = null;
+      }
+      this._hdCanvas = null;
+    }
+
+    async _startParallelLiveDetection(onSuccess, attemptId) {
+      this._stopParallelLiveDetection();
+      if (attemptId !== this._attemptId || !this.isRunning) return;
+
+      const getReadyVideo = () => {
+        const mount = global.document && global.document.getElementById(this.elementId);
+        const video = mount && mount.querySelector("video");
+        if (!video || video.videoWidth <= 0 || video.readyState < 2) return null;
+        return video;
+      };
+
+      // 1. Bucle paralelo con BarcodeDetector nativo del navegador sobre el <video> completo
+      const detector = await this._createNativeBarcodeDetector();
+      if (attemptId !== this._attemptId || !this.isRunning) return;
+
+      if (detector) {
+        let nativeBusy = false;
+        let lastTick = 0;
+
+        const runNativeTick = async () => {
+          if (nativeBusy || !this.isRunning || this.isHandlingScan || attemptId !== this._attemptId) {
+            return;
+          }
+          const video = getReadyVideo();
+          if (!video) return;
+
+          nativeBusy = true;
+          try {
+            const found = await detector.detect(video);
+            if (
+              attemptId === this._attemptId &&
+              this.isRunning &&
+              !this.isHandlingScan &&
+              Array.isArray(found) &&
+              found.length > 0 &&
+              found[0] &&
+              found[0].rawValue
+            ) {
+              const code = String(found[0].rawValue).trim();
+              if (code) {
+                this._stopParallelLiveDetection();
+                await onSuccess(code);
+              }
+            }
+          } catch (_) {
+            // Ignorar errores transitorios de frame
+          } finally {
+            nativeBusy = false;
+          }
+        };
+
+        if (typeof global.requestAnimationFrame === "function") {
+          const rafLoop = (ts) => {
+            if (!this.isRunning || this.isHandlingScan || attemptId !== this._attemptId) {
+              this._nativeRafId = null;
+              return;
+            }
+            if (ts - lastTick >= NATIVE_SCAN_INTERVAL_MS) {
+              lastTick = ts;
+              runNativeTick();
+            }
+            this._nativeRafId = global.requestAnimationFrame(rafLoop);
+          };
+          this._nativeRafId = global.requestAnimationFrame(rafLoop);
+        } else {
+          this._nativeIntervalId = setInterval(runNativeTick, NATIVE_SCAN_INTERVAL_MS);
+        }
+      }
+
+      // 2. Asistente paralelo de franja horizontal HD (clave en iPhone/Safari sin BarcodeDetector nativo,
+      // donde html5-qrcode reduce el canvas de ZXing al ancho CSS del visor y difumina barras EAN-13)
+      if (
+        this.instance &&
+        this.instance.qrcode &&
+        typeof this.instance.qrcode.decodeAsync === "function" &&
+        global.document &&
+        typeof global.document.createElement === "function"
+      ) {
+        let hdBusy = false;
+        let hdTick = 0;
+
+        this._hdAssistIntervalId = setInterval(async () => {
+          if (hdBusy || !this.isRunning || this.isHandlingScan || attemptId !== this._attemptId) {
+            return;
+          }
+          const video = getReadyVideo();
+          if (!video || video.videoWidth < 320 || !this.instance || !this.instance.qrcode) return;
+
+          hdBusy = true;
+          hdTick += 1;
+          try {
+            const vw = video.videoWidth;
+            const vh = video.videoHeight || Math.round((vw * 9) / 16);
+            const sw = Math.max(64, Math.round(vw * 0.85));
+            const sh = Math.max(48, Math.round(vh * 0.42));
+            const sx = Math.max(0, Math.round((vw - sw) / 2));
+            const sy = Math.max(0, Math.round((vh - sh) / 2));
+            const scale = Math.min(1, 960 / sw);
+            const dw = Math.max(64, Math.round(sw * scale));
+            const dh = Math.max(48, Math.round(sh * scale));
+
+            if (!this._hdCanvas) {
+              this._hdCanvas = global.document.createElement("canvas");
+            }
+            const canvas = this._hdCanvas;
+            if (canvas.width !== dw) canvas.width = dw;
+            if (canvas.height !== dh) canvas.height = dh;
+
+            const ctx = canvas.getContext("2d", { willReadFrequently: true });
+            if (!ctx) return;
+
+            ctx.drawImage(video, sx, sy, sw, sh, 0, 0, dw, dh);
+
+            // Alternar contraste mejorado para barras tenues o con reflejo en etiquetas veterinarias
+            if (hdTick % 2 === 0) {
+              try {
+                const frame = ctx.getImageData(0, 0, dw, dh);
+                const d = frame.data;
+                const factor = 1.5;
+                for (let i = 0; i < d.length; i += 4) {
+                  const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+                  const boosted = Math.max(0, Math.min(255, (gray - 128) * factor + 128));
+                  d[i] = boosted;
+                  d[i + 1] = boosted;
+                  d[i + 2] = boosted;
+                }
+                ctx.putImageData(frame, 0, 0);
+              } catch (_) {
+                // Continuar sin contraste si el contexto no permite getImageData
+              }
+            }
+
+            const decoded = await this.instance.qrcode.decodeAsync(canvas);
+            const code = decoded && decoded.text ? String(decoded.text).trim() : "";
+            if (code && attemptId === this._attemptId && this.isRunning && !this.isHandlingScan) {
+              this._stopParallelLiveDetection();
+              await onSuccess(code);
+            }
+          } catch (_) {
+            // Sin código legible en este cuadro
+          } finally {
+            hdBusy = false;
+          }
+        }, HD_ASSIST_INTERVAL_MS);
+      }
+    }
+
     async _startSingleStrategy(cameraArg, config, onSuccess, attemptId) {
       await this._stopInternal();
       if (attemptId !== this._attemptId) return false;
@@ -587,6 +914,9 @@
       const formatsToSupport = this._getSupportedFormats();
       this.instance = new global.Html5Qrcode(this.elementId, {
         formatsToSupport,
+        experimentalFeatures: {
+          useBarCodeDetectorIfSupported: true,
+        },
         useBarCodeDetectorIfSupported: true,
         verbose: false,
       });
@@ -655,15 +985,20 @@
       }
 
       this.isStarting = true;
-      this._emitStatus("starting", preferredCameraId ? "Cambiando de lente…" : "Iniciando cámara trasera HD…");
+      const savedCamera = !preferredCameraId ? loadPreferredCamera() : null;
+      this._emitStatus(
+        "starting",
+        preferredCameraId
+          ? "Cambiando de lente…"
+          : savedCamera
+          ? "Abriendo último lente usado…"
+          : "Iniciando cámara trasera HD…"
+      );
 
       try {
         const baseConfig = {
-          fps: 14,
-          qrbox: (viewfinderWidth, viewfinderHeight) => ({
-            width: Math.max(180, Math.min(360, Math.floor(viewfinderWidth * 0.92))),
-            height: Math.max(110, Math.min(200, Math.floor(viewfinderHeight * 0.62))),
-          }),
+          fps: 15,
+          qrbox: computeBarcodeQrbox,
           experimentalFeatures: {
             useBarCodeDetectorIfSupported: true,
           },
@@ -675,6 +1010,7 @@
           if (!cleanCode) return;
 
           this.isHandlingScan = true;
+          this._stopParallelLiveDetection();
           this._playBeep();
           await this.stop();
           if (typeof this.onDetected === "function") {
@@ -682,18 +1018,15 @@
           }
         };
 
-        let lastError = null;
-        let started = false;
-
-        if (preferredCameraId) {
-          // Cambio manual de lente: intentar primero en HD, luego sin restricciones de resolución
+        const startByCameraId = async (camId) => {
+          let ok = false;
           try {
-            started = await this._startSingleStrategy(
-              preferredCameraId,
+            ok = await this._startSingleStrategy(
+              camId,
               {
                 ...baseConfig,
                 videoConstraints: {
-                  deviceId: { exact: preferredCameraId },
+                  deviceId: { exact: camId },
                   width: { ideal: 1920 },
                   height: { ideal: 1080 },
                 },
@@ -706,44 +1039,99 @@
             if (isPermissionDeniedError(prefErr)) throw prefErr;
           }
 
-          if (!started && attemptId === this._attemptId) {
+          if (!ok && attemptId === this._attemptId) {
             try {
-              started = await this._startSingleStrategy(
-                preferredCameraId,
-                baseConfig,
-                onSuccess,
-                attemptId
-              );
+              ok = await this._startSingleStrategy(camId, baseConfig, onSuccess, attemptId);
             } catch (prefFallbackErr) {
               lastError = prefFallbackErr;
               if (isPermissionDeniedError(prefFallbackErr)) throw prefFallbackErr;
             }
           }
+          return ok;
+        };
+
+        let lastError = null;
+        let started = false;
+
+        if (preferredCameraId) {
+          // Cambio manual de lente: intentar primero en HD, luego sin restricciones de resolución
+          started = await startByCameraId(preferredCameraId);
 
           if (started) {
             this.currentCameraId = preferredCameraId;
             const foundIdx = this.availableCameras.findIndex((c) => c.id === preferredCameraId);
-            if (foundIdx >= 0) this.currentCameraIndex = foundIdx;
+            if (foundIdx >= 0) {
+              this.currentCameraIndex = foundIdx;
+              savePreferredCamera({
+                id: preferredCameraId,
+                label: this.availableCameras[foundIdx].label || "",
+                index: foundIdx,
+              });
+            }
           }
         } else {
+          // Paso 0: Intentar primero el último lente guardado en localStorage (ej. "Lente 3/8")
+          if (savedCamera && attemptId === this._attemptId) {
+            let targetCam = null;
+            if (
+              this.availableCameras.length === 0 &&
+              global.Html5Qrcode &&
+              typeof global.Html5Qrcode.getCameras === "function"
+            ) {
+              try {
+                const listed = await withTimeout(
+                  global.Html5Qrcode.getCameras(),
+                  4500,
+                  "Tiempo agotado al leer lentes guardados."
+                );
+                if (attemptId !== this._attemptId) return;
+                if (Array.isArray(listed) && listed.length > 0) {
+                  this.availableCameras = listed;
+                }
+              } catch (_) {
+                // Continuar con savedCamera.id o estrategias estándar
+              }
+            }
+
+            targetCam = resolvePreferredCamera(this.availableCameras, savedCamera);
+            const rememberedId = targetCam ? targetCam.id : savedCamera.id;
+            if (rememberedId) {
+              started = await startByCameraId(rememberedId);
+              if (started) {
+                this.currentCameraId = rememberedId;
+                const resolvedIdx = this.availableCameras.findIndex((c) => c.id === rememberedId);
+                if (resolvedIdx >= 0) {
+                  this.currentCameraIndex = resolvedIdx;
+                  savePreferredCamera({
+                    id: rememberedId,
+                    label: this.availableCameras[resolvedIdx].label || savedCamera.label || "",
+                    index: resolvedIdx,
+                  });
+                }
+              }
+            }
+          }
+
           // Estrategia A: cámara trasera exacta en HD 1080p
-          try {
-            started = await this._startSingleStrategy(
-              { facingMode: { exact: "environment" } },
-              {
-                ...baseConfig,
-                videoConstraints: {
-                  facingMode: { exact: "environment" },
-                  width: { ideal: 1920 },
-                  height: { ideal: 1080 },
+          if (!started && attemptId === this._attemptId) {
+            try {
+              started = await this._startSingleStrategy(
+                { facingMode: { exact: "environment" } },
+                {
+                  ...baseConfig,
+                  videoConstraints: {
+                    facingMode: { exact: "environment" },
+                    width: { ideal: 1920 },
+                    height: { ideal: 1080 },
+                  },
                 },
-              },
-              onSuccess,
-              attemptId
-            );
-          } catch (errA) {
-            lastError = errA;
-            if (isPermissionDeniedError(errA)) throw errA;
+                onSuccess,
+                attemptId
+              );
+            } catch (errA) {
+              lastError = errA;
+              if (isPermissionDeniedError(errA)) throw errA;
+            }
           }
 
           // Estrategia B: facingMode ideal ("environment") en HD 1080p
@@ -840,6 +1228,7 @@
         this.isRunning = true;
         this.isStarting = false;
         this._emitStatus("active", "", "");
+        this._startParallelLiveDetection(onSuccess, attemptId);
         await this._inspectAndInitCapabilities(attemptId);
       } catch (err) {
         if (attemptId !== this._attemptId) return;
@@ -1017,6 +1406,11 @@
       const nextIndex = (this.currentCameraIndex + 1) % this.availableCameras.length;
       const nextCam = this.availableCameras[nextIndex];
       this.currentCameraIndex = nextIndex;
+      savePreferredCamera({
+        id: nextCam.id,
+        label: nextCam.label || "",
+        index: nextIndex,
+      });
       await this.start({
         onDetected: this.onDetected,
         onStatusChange: this.onStatusChange,
@@ -1028,23 +1422,12 @@
     }
 
     async _tryBarcodeDetector(source) {
-      if (typeof global.BarcodeDetector !== "function" || !source) return "";
+      if (!source) return "";
       try {
-        const detector = new global.BarcodeDetector({
-          formats: [
-            "ean_13",
-            "ean_8",
-            "upc_a",
-            "upc_e",
-            "code_128",
-            "code_39",
-            "itf",
-            "qr_code",
-            "data_matrix",
-          ],
-        });
+        const detector = await this._createNativeBarcodeDetector();
+        if (!detector) return "";
         const found = await detector.detect(source);
-        if (found && found.length > 0 && found[0].rawValue) {
+        if (found && found.length > 0 && found[0] && found[0].rawValue) {
           return String(found[0].rawValue).trim();
         }
       } catch (_) {
@@ -1059,6 +1442,9 @@
       if (mount) mount.innerHTML = "";
       const fileScanner = new global.Html5Qrcode(this.elementId, {
         formatsToSupport: this._getSupportedFormats(),
+        experimentalFeatures: {
+          useBarCodeDetectorIfSupported: true,
+        },
         useBarCodeDetectorIfSupported: true,
         verbose: false,
       });
@@ -1204,6 +1590,7 @@
 
     async _stopInternal() {
       this._clearRefocusTimer();
+      this._stopParallelLiveDetection();
       const inst = this.instance;
       this.instance = null;
       this.isRunning = false;
@@ -1259,6 +1646,13 @@
     BarcodeScannerController,
     extractErrorInfo,
     isPermissionDeniedError,
+    computeBarcodeQrbox,
+    loadPreferredCamera,
+    savePreferredCamera,
+    clearPreferredCamera,
+    resolvePreferredCamera,
+    PREFERRED_CAMERA_STORAGE_KEY,
+    NATIVE_BARCODE_FORMATS,
   };
 
   global.AmalahScanner = exported;
