@@ -648,6 +648,9 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
     scannerOverlay: document.getElementById("scanner-overlay"),
     scannerStatusBox: document.getElementById("scanner-status-box"),
     scannerStatusText: document.getElementById("scanner-status-text"),
+    scannerErrorDetail: document.getElementById("scanner-error-detail"),
+    nativeCameraInput: document.getElementById("native-camera-input"),
+    btnNativeCamera: document.getElementById("btn-native-camera"),
     btnToggleTorch: document.getElementById("btn-toggle-torch"),
     torchLabel: document.getElementById("torch-label"),
     btnRestartCamera: document.getElementById("btn-restart-camera"),
@@ -1485,28 +1488,50 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
     startScannerCamera();
   }
 
-  function startScannerCamera() {
+  function applyScannerStatus({ state: camState, message, errorDetail = "" }) {
+    if (camState === "active") {
+      els.scannerStatusBox.classList.add("hidden");
+      els.scannerStatusBox.classList.remove("is-error");
+      els.scannerErrorDetail.classList.add("hidden");
+      els.scannerErrorDetail.textContent = "";
+      els.scannerOverlay.classList.remove("hidden");
+      return;
+    }
+
     els.scannerOverlay.classList.add("hidden");
     els.scannerStatusBox.classList.remove("hidden");
-    els.scannerStatusText.textContent = "Iniciando cámara trasera…";
+    els.scannerStatusBox.classList.toggle("is-error", camState === "error");
+    els.scannerStatusText.textContent = message || "Preparando cámara…";
+
+    if (errorDetail) {
+      els.scannerErrorDetail.textContent = errorDetail;
+      els.scannerErrorDetail.classList.remove("hidden");
+    } else {
+      els.scannerErrorDetail.textContent = "";
+      els.scannerErrorDetail.classList.add("hidden");
+    }
+  }
+
+  function startScannerCamera() {
+    applyScannerStatus({ state: "starting", message: "Iniciando cámara trasera…", errorDetail: "" });
     els.btnToggleTorch.classList.add("hidden");
 
     scanner.start({
       onDetected: (code) => handleBarcodeScanned(code),
-      onStatusChange: ({ state: camState, message }) => {
-        if (camState === "active") {
-          els.scannerStatusBox.classList.add("hidden");
-          els.scannerOverlay.classList.remove("hidden");
-        } else {
-          els.scannerOverlay.classList.add("hidden");
-          els.scannerStatusBox.classList.remove("hidden");
-          els.scannerStatusText.textContent = message || "Preparando cámara…";
-        }
-      },
+      onStatusChange: (statusObj) => applyScannerStatus(statusObj),
       onTorchSupport: (supported, enabled) => {
         els.btnToggleTorch.classList.toggle("hidden", !supported);
         els.torchLabel.textContent = enabled ? "Apagar luz" : "Linterna";
       },
+    });
+  }
+
+  function handleNativeCameraCapture(file) {
+    if (!file) return;
+    els.btnToggleTorch.classList.add("hidden");
+    scanner.scanImageFile(file, {
+      onDetected: (code) => handleBarcodeScanned(code),
+      onStatusChange: (statusObj) => applyScannerStatus(statusObj),
     });
   }
 
@@ -2147,6 +2172,15 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
     });
     els.btnRestartCamera.addEventListener("click", startScannerCamera);
     els.btnToggleTorch.addEventListener("click", () => scanner.toggleTorch());
+    els.btnNativeCamera.addEventListener("click", () => {
+      els.nativeCameraInput.value = "";
+      els.nativeCameraInput.click();
+    });
+    els.nativeCameraInput.addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (file) handleNativeCameraCapture(file);
+    });
     els.manualBarcodeForm.addEventListener("submit", (e) => {
       e.preventDefault();
       const val = els.manualBarcodeInput.value.trim();
