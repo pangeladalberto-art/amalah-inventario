@@ -471,6 +471,13 @@
       .replace(/'/g, "&#39;");
   }
 
+  function normalizeSearchText(str) {
+    return String(str || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+  }
+
   const helpers = {
     PRESENTATION_META,
     inferPresentation,
@@ -493,6 +500,7 @@
     isLowStock,
     formatRelativeTime,
     buildStockChangeCopy,
+    normalizeSearchText,
   };
 
   if (typeof module !== "undefined" && module.exports) {
@@ -509,6 +517,7 @@
   const SCHEMA_SQL_SNIPPET = `create table if not exists public.inventory (
   id uuid primary key default gen_random_uuid(),
   name text not null,
+  active_ingredient text,
   barcode text,
   presentation text not null default 'piece',
   units_per_box integer not null default 1 check (units_per_box >= 1),
@@ -526,6 +535,8 @@ alter table public.inventory alter column presentation set default 'piece';
 alter table public.inventory alter column presentation set not null;
 alter table public.inventory drop constraint if exists inventory_presentation_check;
 alter table public.inventory add constraint inventory_presentation_check check (presentation in ('piece', 'box_tablets', 'blister', 'dose_ml'));
+alter table public.inventory add column if not exists active_ingredient text;
+create index if not exists inventory_active_ingredient_idx on public.inventory (lower(active_ingredient)) where active_ingredient is not null and btrim(active_ingredient) <> '';
 
 create table if not exists public.inventory_movements (
   id uuid primary key default gen_random_uuid(),
@@ -679,6 +690,7 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
     // Detail modal
     detailModal: document.getElementById("detail-modal"),
     detailProductName: document.getElementById("detail-product-name"),
+    detailActiveIngredient: document.getElementById("detail-active-ingredient"),
     detailBadges: document.getElementById("detail-badges"),
     btnCloseDetail: document.getElementById("btn-close-detail"),
     detailStockHero: document.getElementById("detail-stock-hero"),
@@ -712,6 +724,7 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
     productForm: document.getElementById("product-form"),
     fieldId: document.getElementById("field-id"),
     fieldName: document.getElementById("field-name"),
+    fieldActiveIngredient: document.getElementById("field-active-ingredient"),
     fieldBarcode: document.getElementById("field-barcode"),
     btnScanBarcodeField: document.getElementById("btn-scan-barcode-field"),
     presentationBtns: Array.from(document.querySelectorAll(".presentation-btn")),
@@ -959,7 +972,7 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
   }
 
   function getFilteredItems() {
-    const q = state.search.trim().toLowerCase();
+    const q = normalizeSearchText(state.search.trim());
     return state.items.filter((item) => {
       if (state.filter === "low" && !isLowStock(item)) return false;
       if (state.filter === "expiring") {
@@ -968,7 +981,9 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
       }
       if (!q) return true;
       const presLabel = formatPresentationSummary(item);
-      const haystack = `${item.name} ${item.barcode || ""} ${item.lot || ""} ${presLabel}`.toLowerCase();
+      const haystack = normalizeSearchText(
+        `${item.name} ${item.active_ingredient || ""} ${item.barcode || ""} ${item.lot || ""} ${presLabel}`
+      );
       return haystack.includes(q);
     });
   }
@@ -1140,6 +1155,11 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
               <div class="card-top-row">
                 <h3 class="card-title">${escapeHtml(item.name)}</h3>
               </div>
+              ${
+                item.active_ingredient
+                  ? `<p class="card-ingredient"><span class="card-ingredient-label">Principio activo:</span> ${escapeHtml(item.active_ingredient)}</p>`
+                  : ""
+              }
               <div class="badge-row">${badges.join("")}</div>
               ${metaParts.length ? `<div class="card-meta-line">${metaParts.join("")}</div>` : ""}
             </div>
@@ -1769,6 +1789,13 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
     const terms = getUnitTerms(pres, item.name);
 
     els.detailProductName.textContent = item.name;
+    if (item.active_ingredient) {
+      els.detailActiveIngredient.innerHTML = `<span class="detail-ingredient-label">Principio activo:</span> ${escapeHtml(item.active_ingredient)}`;
+      els.detailActiveIngredient.classList.remove("hidden");
+    } else {
+      els.detailActiveIngredient.textContent = "";
+      els.detailActiveIngredient.classList.add("hidden");
+    }
     els.detailStockCount.textContent = String(item.stock_units);
     els.detailStockUnit.textContent = item.stock_units === 1 ? terms.singular : terms.plural;
     els.detailMinAlertLabel.textContent = `Mínimo: ${item.min_stock_alert}`;
@@ -2036,6 +2063,7 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
       els.btnSaveProduct.textContent = "Guardar cambios";
       els.fieldId.value = editItem.id;
       els.fieldName.value = editItem.name || "";
+      els.fieldActiveIngredient.value = editItem.active_ingredient || "";
       els.fieldBarcode.value = editItem.barcode || "";
       els.fieldUnitsPerBox.value = editItem.units_per_box > 1 ? String(editItem.units_per_box) : "";
       els.fieldBoxCost.value = formatEditableNumber(editItem.box_cost);
@@ -2054,6 +2082,7 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
       els.btnSaveProduct.textContent = "Guardar producto";
       els.fieldId.value = "";
       els.fieldName.value = "";
+      els.fieldActiveIngredient.value = "";
       els.fieldBarcode.value = prefillBarcode || "";
       // Todos los campos numéricos vacíos (sin "0" fijo que estorbe)
       els.fieldUnitsPerBox.value = "";
@@ -2124,6 +2153,7 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
 
     const payload = {
       name,
+      active_ingredient: els.fieldActiveIngredient.value.trim() || null,
       barcode: els.fieldBarcode.value.trim() || null,
       presentation: pres,
       units_per_box: unitsPerBox,
@@ -2145,6 +2175,13 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
         saved = await service.updateProduct(state.form.editingId, payload);
         const delta = prevItem ? saved.stock_units - prevItem.stock_units : 0;
         showPumToast(`Producto actualizado: ${saved.name}`, delta < 0 ? "out" : "in");
+        if (payload.active_ingredient && !service.supportsActiveIngredient) {
+          showToast(
+            "Producto guardado. Ejecuta supabase_schema.sql en Supabase para guardar Principio activo.",
+            "warning",
+            4800
+          );
+        }
         upsertItemLocal(saved, delta < 0 ? "out" : "in");
         closeProductModal();
 
@@ -2163,6 +2200,13 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
         saved = await service.createProduct(payload);
         const qtyLabel = formatQuantity(saved.stock_units, terms.singular, terms.plural);
         showPumToast(`¡Listo! Alta de ${saved.name} (${qtyLabel})`, "alta");
+        if (payload.active_ingredient && !service.supportsActiveIngredient) {
+          showToast(
+            "Producto guardado. Ejecuta supabase_schema.sql en Supabase para guardar Principio activo.",
+            "warning",
+            4800
+          );
+        }
         upsertItemLocal(saved, "in");
         closeProductModal();
 

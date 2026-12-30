@@ -9,6 +9,7 @@
 create table if not exists public.inventory (
   id uuid primary key default gen_random_uuid(),
   name text not null,
+  active_ingredient text,
   barcode text,
   presentation text not null default 'piece',
   units_per_box integer not null default 1 check (units_per_box >= 1),
@@ -36,6 +37,9 @@ alter table public.inventory
   add constraint inventory_presentation_check
   check (presentation in ('piece', 'box_tablets', 'blister', 'dose_ml'));
 
+-- 1c. Migración segura para bases de datos existentes: agregar columna "active_ingredient"
+alter table public.inventory add column if not exists active_ingredient text;
+
 -- 2. Índices para búsquedas rápidas en inventario
 create unique index if not exists inventory_barcode_unique_idx
   on public.inventory (btrim(barcode))
@@ -43,6 +47,10 @@ create unique index if not exists inventory_barcode_unique_idx
 
 create index if not exists inventory_name_idx
   on public.inventory (lower(name));
+
+create index if not exists inventory_active_ingredient_idx
+  on public.inventory (lower(active_ingredient))
+  where active_ingredient is not null and btrim(active_ingredient) <> '';
 
 create index if not exists inventory_expiration_idx
   on public.inventory (expiration_date)

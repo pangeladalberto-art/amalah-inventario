@@ -108,9 +108,9 @@
             type="search"
             id="search-input"
             class="search-input"
-            placeholder="Buscar producto, código o lote…"
+            placeholder="Buscar producto, principio activo, código o lote…"
             autocomplete="off"
-            aria-label="Buscar en inventario"
+            aria-label="Buscar producto, principio activo, código o lote"
           />
           <button type="button" id="btn-clear-search" class="clear-search-btn hidden" aria-label="Limpiar búsqueda">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
@@ -434,6 +434,7 @@
       <div class="modal-header">
         <div class="detail-title-group">
           <h2 id="detail-product-name" class="modal-title">Producto</h2>
+          <p id="detail-active-ingredient" class="detail-ingredient hidden"></p>
           <div id="detail-badges" class="badge-row"></div>
         </div>
         <button type="button" id="btn-close-detail" class="icon-btn" aria-label="Cerrar ficha">
@@ -559,9 +560,21 @@
               type="text"
               id="field-name"
               class="form-input"
-              placeholder="Ej. Vacuna Quíntuple, Amoxicilina 250 mg"
+              placeholder="Ej. Clavamox 250 mg, Meloxivet, Vacuna Quíntuple"
               autocomplete="off"
               required
+            />
+          </div>
+
+          <!-- Active Ingredient -->
+          <div class="form-group">
+            <label for="field-active-ingredient" class="field-label">Principio activo</label>
+            <input
+              type="text"
+              id="field-active-ingredient"
+              class="form-input"
+              placeholder="Ej. Amoxicilina + Ác. Clavulánico, Meloxicam"
+              autocomplete="off"
             />
           </div>
 
@@ -852,7 +865,7 @@
           </div>
 
           <div class="settings-sql-hint">
-            <span>SQL de <code>inventory</code>, <code>presentation</code> e <code>inventory_movements</code></span>
+            <span>SQL de <code>inventory</code> (<code>active_ingredient</code>, <code>presentation</code>) e <code>inventory_movements</code></span>
             <button type="button" id="btn-copy-sql" class="link-btn">Copiar script SQL</button>
           </div>
 

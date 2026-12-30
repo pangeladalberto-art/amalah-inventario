@@ -8,7 +8,7 @@ Aplicación web independiente, **mobile-first**, con estética retro-clínica (b
    - Lectura y escritura directas en las tablas `public.inventory` y `public.inventory_movements` (nunca guarda el inventario en `localStorage`).
    - Pestaña visible **`Movimientos`** con filtros (`Todos`, `Entradas`, `Salidas`, `Altas y ediciones`), indicador de nuevos movimientos cuando llegan desde otro celular y tiempo relativo en vivo (`hace un momento`, `hace 5 min`, etc.).
    - Alertas visuales automáticas cuando `stock_units <= min_stock_alert` (**Stock bajo** / **Agotado**) y alertas de caducidad próxima o vencida.
-   - Si todavía no ejecutas la migración de `inventory_movements` o la columna `presentation`, la app sigue operando sin romperse y muestra una tarjeta con el SQL listo para copiar.
+   - Si todavía no ejecutas la migración de `inventory_movements` o las columnas `presentation` / `active_ingredient`, la app sigue operando sin romperse y muestra un aviso o tarjeta con el SQL listo para copiar.
 
 2. **Escáner de códigos de barras y QR con cámara trasera (`html5-qrcode`)**
    - Soporta **EAN-13, EAN-8, UPC-A, Code 128 y QR** usando la cámara trasera (`facingMode: "environment"`), linterna y captura manual / lector USB como respaldo.
@@ -56,7 +56,7 @@ amalah-inventario/
 
 Ejecuta [`supabase_schema.sql`](./supabase_schema.sql) en **Supabase Dashboard → SQL Editor → New Query → Run**.  
 Es **idempotente** (seguro aunque ya tengas productos en `inventory`):
-- Agrega la columna `presentation` a `public.inventory` (asignando `box_tablets` a productos con `units_per_box > 1` y `piece` al resto).
+- Agrega las columnas `presentation` (asignando `box_tablets` a productos con `units_per_box > 1` y `piece` al resto) y `active_ingredient` (**Principio activo**, con índice de búsqueda) a `public.inventory`.
 - Crea la tabla `public.inventory_movements` con índices, políticas RLS y publicación en `supabase_realtime`.
 
 ## Despliegue en Vercel

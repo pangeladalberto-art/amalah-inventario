@@ -155,9 +155,15 @@
       ? "box_tablets"
       : "piece";
 
+    const activeIngredient =
+      typeof row.active_ingredient === "string" && row.active_ingredient.trim()
+        ? row.active_ingredient.trim()
+        : null;
+
     return {
       id: row.id,
       name: String(row.name || "").trim(),
+      active_ingredient: activeIngredient,
       barcode: row.barcode ? String(row.barcode).trim() : null,
       presentation,
       units_per_box: unitsPerBox,
@@ -191,6 +197,7 @@
       this.client = null;
       this.channel = null;
       this.supportsPresentation = true;
+      this.supportsActiveIngredient = true;
       this.config = resolveConfig();
     }
 
@@ -205,6 +212,7 @@
     init(overrideConfig) {
       this.disconnect();
       this.supportsPresentation = true;
+      this.supportsActiveIngredient = true;
       const fileCfg = global.AMALAH_CONFIG || {};
       const tableName = fileCfg.TABLE_NAME || "inventory";
       const movementsTableName = fileCfg.MOVEMENTS_TABLE_NAME || "inventory_movements";
@@ -306,26 +314,40 @@
         updated_at: new Date().toISOString(),
       };
 
+      if (this.supportsActiveIngredient) {
+        record.active_ingredient =
+          typeof payload.active_ingredient === "string" && payload.active_ingredient.trim()
+            ? payload.active_ingredient.trim()
+            : null;
+      }
+
       if (this.supportsPresentation && payload.presentation) {
         record.presentation = payload.presentation;
       }
 
-      let { data, error } = await client
-        .from(this.config.tableName)
-        .insert(record)
-        .select()
-        .single();
-
-      if (error && record.presentation && isMissingColumnError(error, "presentation")) {
-        this.supportsPresentation = false;
-        delete record.presentation;
-        const retry = await client
+      let data = null;
+      let error = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const res = await client
           .from(this.config.tableName)
           .insert(record)
           .select()
           .single();
-        data = retry.data;
-        error = retry.error;
+        data = res.data;
+        error = res.error;
+        if (!error) break;
+
+        if ("active_ingredient" in record && isMissingColumnError(error, "active_ingredient")) {
+          this.supportsActiveIngredient = false;
+          delete record.active_ingredient;
+          continue;
+        }
+        if ("presentation" in record && isMissingColumnError(error, "presentation")) {
+          this.supportsPresentation = false;
+          delete record.presentation;
+          continue;
+        }
+        break;
       }
 
       if (error) {
@@ -344,28 +366,43 @@
         updated_at: new Date().toISOString(),
       };
 
+      if (!this.supportsActiveIngredient) {
+        delete patch.active_ingredient;
+      } else if ("active_ingredient" in patch) {
+        patch.active_ingredient =
+          typeof patch.active_ingredient === "string" && patch.active_ingredient.trim()
+            ? patch.active_ingredient.trim()
+            : null;
+      }
+
       if (!this.supportsPresentation) {
         delete patch.presentation;
       }
 
-      let { data, error } = await client
-        .from(this.config.tableName)
-        .update(patch)
-        .eq("id", id)
-        .select()
-        .single();
-
-      if (error && "presentation" in patch && isMissingColumnError(error, "presentation")) {
-        this.supportsPresentation = false;
-        delete patch.presentation;
-        const retry = await client
+      let data = null;
+      let error = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const res = await client
           .from(this.config.tableName)
           .update(patch)
           .eq("id", id)
           .select()
           .single();
-        data = retry.data;
-        error = retry.error;
+        data = res.data;
+        error = res.error;
+        if (!error) break;
+
+        if ("active_ingredient" in patch && isMissingColumnError(error, "active_ingredient")) {
+          this.supportsActiveIngredient = false;
+          delete patch.active_ingredient;
+          continue;
+        }
+        if ("presentation" in patch && isMissingColumnError(error, "presentation")) {
+          this.supportsPresentation = false;
+          delete patch.presentation;
+          continue;
+        }
+        break;
       }
 
       if (error) {
