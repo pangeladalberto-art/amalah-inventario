@@ -295,8 +295,10 @@
       </div>
 
       <div class="modal-body scanner-body">
-        <div class="scanner-viewport-wrap">
+        <div id="scanner-viewport" class="scanner-viewport-wrap">
           <div id="qr-reader" class="qr-reader-mount"></div>
+          <div id="scanner-live-hud" class="scanner-live-hud hidden" aria-live="polite">Toca para enfocar</div>
+          <div id="scanner-focus-ring" class="focus-ring hidden" aria-hidden="true"></div>
           <div id="scanner-overlay" class="scanner-overlay hidden" aria-hidden="true">
             <div class="scanner-reticle">
               <span class="corner tl"></span>
@@ -310,6 +312,74 @@
             <p id="scanner-status-text">Iniciando cámara trasera…</p>
             <code id="scanner-error-detail" class="scanner-error-detail hidden"></code>
           </div>
+        </div>
+
+        <!-- Controles avanzados de enfoque, zoom y lente (solo con cámara en vivo) -->
+        <div id="scanner-camera-tools" class="scanner-camera-tools hidden">
+          <div class="camera-actions-row">
+            <button type="button" id="btn-refocus-now" class="btn btn-secondary btn-sm">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M3 7V5a2 2 0 0 1 2-2h2"></path>
+                <path d="M17 3h2a2 2 0 0 1 2 2v2"></path>
+                <path d="M21 17v2a2 2 0 0 1-2 2h-2"></path>
+                <path d="M7 21H5a2 2 0 0 1-2-2v-2"></path>
+              </svg>
+              <span>Enfocar</span>
+            </button>
+
+            <button type="button" id="btn-toggle-torch" class="btn btn-secondary btn-sm hidden">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+              </svg>
+              <span id="torch-label">Linterna</span>
+            </button>
+
+            <button type="button" id="btn-switch-camera" class="btn btn-secondary btn-sm hidden">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="17 1 21 5 17 9"></polyline>
+                <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+                <polyline points="7 23 3 19 7 15"></polyline>
+                <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+              </svg>
+              <span id="switch-camera-label">Lente</span>
+            </button>
+          </div>
+
+          <div id="scanner-zoom-row" class="camera-slider-row hidden">
+            <div class="slider-header">
+              <label for="scanner-zoom-slider" class="slider-title">Zoom</label>
+              <div class="zoom-presets" role="group" aria-label="Zoom rápido">
+                <button type="button" class="zoom-chip" data-zoom="1">1×</button>
+                <button type="button" class="zoom-chip" data-zoom="1.5">1.5×</button>
+                <button type="button" class="zoom-chip" data-zoom="2">2×</button>
+              </div>
+              <span id="zoom-value-label" class="slider-value tabular">1.0×</span>
+            </div>
+            <input type="range" id="scanner-zoom-slider" class="camera-range" min="1" max="3" step="0.1" value="1" />
+          </div>
+
+          <div id="scanner-focus-row" class="camera-slider-row hidden">
+            <div class="slider-header">
+              <span class="slider-title">Enfoque</span>
+              <div class="focus-mode-toggle" role="group" aria-label="Modo de enfoque">
+                <button type="button" id="btn-focus-auto" class="focus-mode-btn active">Auto</button>
+                <button type="button" id="btn-focus-manual" class="focus-mode-btn">Manual</button>
+              </div>
+              <span id="focus-value-label" class="slider-value tabular">Auto</span>
+            </div>
+            <div id="focus-slider-wrap" class="focus-slider-wrap hidden">
+              <input type="range" id="scanner-focus-slider" class="camera-range" min="0" max="1" step="0.02" value="0.3" aria-label="Distancia de enfoque manual" />
+              <div class="slider-bounds">
+                <span>Cerca (Macro)</span>
+                <span>Lejos</span>
+              </div>
+            </div>
+          </div>
+
+          <p id="scanner-focus-tip" class="scanner-focus-tip">
+            Toca el visor para enfocar · Si el código es pequeño, aleja ~15 cm y usa Zoom 2×
+          </p>
         </div>
 
         <!-- Respaldo con cámara nativa del dispositivo (tablets/Android) -->
@@ -331,16 +401,10 @@
         </div>
 
         <div class="scanner-controls">
-          <button type="button" id="btn-toggle-torch" class="btn btn-secondary btn-sm hidden">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-            </svg>
-            <span id="torch-label">Linterna</span>
-          </button>
           <button type="button" id="btn-restart-camera" class="btn btn-secondary btn-sm">
             Reintentar cámara
           </button>
-          <span class="scanner-formats-hint">EAN-13 · EAN-8 · UPC-A · Code 128 · QR</span>
+          <span class="scanner-formats-hint">EAN-13 · EAN-8 · UPC-A · Code 128 · QR · DataMatrix</span>
         </div>
 
         <!-- Fallback manual / USB scanner input -->

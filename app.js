@@ -645,10 +645,28 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
     scannerModal: document.getElementById("scanner-modal"),
     scannerModeSubtitle: document.getElementById("scanner-mode-subtitle"),
     btnCloseScanner: document.getElementById("btn-close-scanner"),
+    scannerViewport: document.getElementById("scanner-viewport"),
+    scannerLiveHud: document.getElementById("scanner-live-hud"),
+    scannerFocusRing: document.getElementById("scanner-focus-ring"),
     scannerOverlay: document.getElementById("scanner-overlay"),
     scannerStatusBox: document.getElementById("scanner-status-box"),
     scannerStatusText: document.getElementById("scanner-status-text"),
     scannerErrorDetail: document.getElementById("scanner-error-detail"),
+    scannerCameraTools: document.getElementById("scanner-camera-tools"),
+    btnRefocusNow: document.getElementById("btn-refocus-now"),
+    btnSwitchCamera: document.getElementById("btn-switch-camera"),
+    switchCameraLabel: document.getElementById("switch-camera-label"),
+    scannerZoomRow: document.getElementById("scanner-zoom-row"),
+    zoomChips: Array.from(document.querySelectorAll(".zoom-chip")),
+    zoomValueLabel: document.getElementById("zoom-value-label"),
+    scannerZoomSlider: document.getElementById("scanner-zoom-slider"),
+    scannerFocusRow: document.getElementById("scanner-focus-row"),
+    btnFocusAuto: document.getElementById("btn-focus-auto"),
+    btnFocusManual: document.getElementById("btn-focus-manual"),
+    focusValueLabel: document.getElementById("focus-value-label"),
+    focusSliderWrap: document.getElementById("focus-slider-wrap"),
+    scannerFocusSlider: document.getElementById("scanner-focus-slider"),
+    scannerFocusTip: document.getElementById("scanner-focus-tip"),
     nativeCameraInput: document.getElementById("native-camera-input"),
     btnNativeCamera: document.getElementById("btn-native-camera"),
     btnToggleTorch: document.getElementById("btn-toggle-torch"),
@@ -1488,6 +1506,145 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
     startScannerCamera();
   }
 
+  let scannerHudTimer = null;
+  let scannerDefaultHud = "Toca para enfocar";
+
+  function flashScannerHud(text, durationMs = 1800) {
+    if (!els.scannerLiveHud || !scanner.isRunning) return;
+    if (scannerHudTimer) {
+      clearTimeout(scannerHudTimer);
+      scannerHudTimer = null;
+    }
+    els.scannerLiveHud.textContent = text;
+    els.scannerLiveHud.classList.remove("hidden");
+    if (durationMs > 0) {
+      scannerHudTimer = setTimeout(() => {
+        scannerHudTimer = null;
+        if (scanner.isRunning) {
+          els.scannerLiveHud.textContent = scannerDefaultHud;
+        }
+      }, durationMs);
+    }
+  }
+
+  function showFocusRingAt(clientX, clientY) {
+    if (!els.scannerViewport || !els.scannerFocusRing) return { nx: 0.5, ny: 0.5 };
+    const rect = els.scannerViewport.getBoundingClientRect();
+    if (!rect.width || !rect.height) return { nx: 0.5, ny: 0.5 };
+
+    const relX = Number.isFinite(clientX) ? clientX - rect.left : rect.width / 2;
+    const relY = Number.isFinite(clientY) ? clientY - rect.top : rect.height / 2;
+    const clampedX = Math.max(24, Math.min(rect.width - 24, relX));
+    const clampedY = Math.max(24, Math.min(rect.height - 24, relY));
+
+    els.scannerFocusRing.style.left = `${clampedX}px`;
+    els.scannerFocusRing.style.top = `${clampedY}px`;
+    els.scannerFocusRing.classList.remove("hidden");
+    els.scannerFocusRing.style.animation = "none";
+    void els.scannerFocusRing.offsetWidth;
+    els.scannerFocusRing.style.animation = "";
+
+    return {
+      nx: clampedX / rect.width,
+      ny: clampedY / rect.height,
+    };
+  }
+
+  async function handleViewportTapFocus(clientX, clientY) {
+    if (!scanner.isRunning) return;
+    const { nx, ny } = showFocusRingAt(clientX, clientY);
+    flashScannerHud("Enfocando…", 0);
+    const res = await scanner.triggerTapFocus(nx, ny);
+    flashScannerHud((res && res.note) || scannerDefaultHud, 2000);
+  }
+
+  function applyScannerCapabilities(caps) {
+    const running = Boolean(caps && caps.isRunning);
+    els.scannerCameraTools.classList.toggle("hidden", !running);
+    if (!running) {
+      if (scannerHudTimer) {
+        clearTimeout(scannerHudTimer);
+        scannerHudTimer = null;
+      }
+      els.scannerLiveHud.classList.add("hidden");
+      els.scannerFocusRing.classList.add("hidden");
+      els.btnSwitchCamera.classList.add("hidden");
+      els.scannerZoomRow.classList.add("hidden");
+      els.scannerFocusRow.classList.add("hidden");
+      return;
+    }
+
+    // Torch
+    els.btnToggleTorch.classList.toggle("hidden", !caps.torchSupported);
+    els.torchLabel.textContent = caps.torchEnabled ? "Apagar luz" : "Linterna";
+
+    // Lens switcher
+    const multiCam = caps.camerasCount > 1;
+    els.btnSwitchCamera.classList.toggle("hidden", !multiCam);
+    if (multiCam) {
+      const idx = caps.currentCameraIndex >= 0 ? caps.currentCameraIndex + 1 : 1;
+      els.switchCameraLabel.textContent = `Lente ${idx}/${caps.camerasCount}`;
+    }
+
+    // Zoom
+    if (caps.zoomSupported && caps.zoom) {
+      els.scannerZoomRow.classList.remove("hidden");
+      els.scannerZoomSlider.min = String(caps.zoom.min);
+      els.scannerZoomSlider.max = String(caps.zoom.max);
+      els.scannerZoomSlider.step = String(caps.zoom.step);
+      els.scannerZoomSlider.value = String(caps.zoom.value);
+      els.zoomValueLabel.textContent = `${Number(caps.zoom.value).toFixed(1)}×`;
+
+      els.zoomChips.forEach((chip) => {
+        const z = parseFloat(chip.dataset.zoom);
+        const disabled = z > caps.zoom.max + 0.01 || z < caps.zoom.min - 0.01;
+        chip.disabled = disabled;
+        chip.classList.toggle("active", !disabled && Math.abs(caps.zoom.value - z) < 0.08);
+      });
+    } else {
+      els.scannerZoomRow.classList.add("hidden");
+    }
+
+    // Enfoque manual / auto
+    if (caps.focusManualSupported && caps.focusDistance) {
+      els.scannerFocusRow.classList.remove("hidden");
+      const isManual = caps.focusMode === "manual";
+      els.btnFocusAuto.classList.toggle("active", !isManual);
+      els.btnFocusManual.classList.toggle("active", isManual);
+      els.focusSliderWrap.classList.toggle("hidden", !isManual);
+
+      els.scannerFocusSlider.min = String(caps.focusDistance.min);
+      els.scannerFocusSlider.max = String(caps.focusDistance.max);
+      els.scannerFocusSlider.step = String(caps.focusDistance.step);
+      els.scannerFocusSlider.value = String(caps.focusDistance.value);
+
+      if (isManual) {
+        const span = Math.max(0.0001, caps.focusDistance.max - caps.focusDistance.min);
+        const pct = Math.round(((caps.focusDistance.value - caps.focusDistance.min) / span) * 100);
+        els.focusValueLabel.textContent = pct <= 35 ? `Cerca ${pct}%` : pct >= 70 ? `Lejos ${pct}%` : `${pct}%`;
+        els.scannerFocusTip.textContent =
+          "Modo manual: desliza hacia Cerca (Macro) para enfocar códigos pequeños.";
+      } else {
+        els.focusValueLabel.textContent = "Auto";
+        els.scannerFocusTip.textContent =
+          "Toca el visor para enfocar · O cambia a Manual si el código está borroso.";
+      }
+    } else {
+      els.scannerFocusRow.classList.add("hidden");
+      els.scannerFocusTip.textContent = caps.focusAutoSupported
+        ? "Toca el visor para reenfocar · Si el código es pequeño, aleja ~15 cm y usa Zoom 2×."
+        : "Enfoque automático del sistema · Aleja ~15 cm para que la cámara enfoque nítido.";
+    }
+
+    // Live HUD text
+    const modePrefix = caps.focusMode === "manual" ? "Enfoque manual" : "Toca para enfocar";
+    scannerDefaultHud = caps.resolution ? `${modePrefix} · ${caps.resolution}` : modePrefix;
+    if (!scannerHudTimer) {
+      els.scannerLiveHud.textContent = scannerDefaultHud;
+      els.scannerLiveHud.classList.remove("hidden");
+    }
+  }
+
   function applyScannerStatus({ state: camState, message, errorDetail = "" }) {
     if (camState === "active") {
       els.scannerStatusBox.classList.add("hidden");
@@ -1495,10 +1652,15 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
       els.scannerErrorDetail.classList.add("hidden");
       els.scannerErrorDetail.textContent = "";
       els.scannerOverlay.classList.remove("hidden");
+      els.scannerLiveHud.classList.remove("hidden");
+      els.scannerCameraTools.classList.remove("hidden");
       return;
     }
 
     els.scannerOverlay.classList.add("hidden");
+    els.scannerLiveHud.classList.add("hidden");
+    els.scannerFocusRing.classList.add("hidden");
+    els.scannerCameraTools.classList.add("hidden");
     els.scannerStatusBox.classList.remove("hidden");
     els.scannerStatusBox.classList.toggle("is-error", camState === "error");
     els.scannerStatusText.textContent = message || "Preparando cámara…";
@@ -1513,7 +1675,7 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
   }
 
   function startScannerCamera() {
-    applyScannerStatus({ state: "starting", message: "Iniciando cámara trasera…", errorDetail: "" });
+    applyScannerStatus({ state: "starting", message: "Iniciando cámara trasera HD…", errorDetail: "" });
     els.btnToggleTorch.classList.add("hidden");
 
     scanner.start({
@@ -1523,6 +1685,7 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
         els.btnToggleTorch.classList.toggle("hidden", !supported);
         els.torchLabel.textContent = enabled ? "Apagar luz" : "Linterna";
       },
+      onCapabilitiesChange: (caps) => applyScannerCapabilities(caps),
     });
   }
 
@@ -2172,6 +2335,42 @@ create policy "Amalah movimientos eliminacion" on public.inventory_movements for
     });
     els.btnRestartCamera.addEventListener("click", startScannerCamera);
     els.btnToggleTorch.addEventListener("click", () => scanner.toggleTorch());
+    els.scannerViewport.addEventListener("click", (e) => {
+      if (!scanner.isRunning) return;
+      if (e.target.closest("#scanner-status-box")) return;
+      handleViewportTapFocus(e.clientX, e.clientY);
+    });
+    els.btnRefocusNow.addEventListener("click", () => {
+      if (!scanner.isRunning) return;
+      const rect = els.scannerViewport.getBoundingClientRect();
+      handleViewportTapFocus(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    });
+    els.btnSwitchCamera.addEventListener("click", async () => {
+      flashScannerHud("Cambiando lente…", 0);
+      await scanner.switchCamera();
+    });
+    els.zoomChips.forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const z = parseFloat(chip.dataset.zoom);
+        if (Number.isFinite(z)) scanner.setZoom(z);
+      });
+    });
+    els.scannerZoomSlider.addEventListener("input", () => {
+      const z = parseFloat(els.scannerZoomSlider.value);
+      if (Number.isFinite(z)) scanner.setZoom(z);
+    });
+    els.btnFocusAuto.addEventListener("click", () => {
+      scanner.setFocusMode("auto");
+      flashScannerHud("Enfoque automático", 1400);
+    });
+    els.btnFocusManual.addEventListener("click", () => {
+      scanner.setFocusMode("manual");
+      flashScannerHud("Enfoque manual activo", 1600);
+    });
+    els.scannerFocusSlider.addEventListener("input", () => {
+      const d = parseFloat(els.scannerFocusSlider.value);
+      if (Number.isFinite(d)) scanner.setFocusDistance(d);
+    });
     els.btnNativeCamera.addEventListener("click", () => {
       els.nativeCameraInput.value = "";
       els.nativeCameraInput.click();

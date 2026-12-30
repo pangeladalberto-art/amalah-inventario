@@ -2153,6 +2153,7 @@ code {
   position: relative;
   width: 100%;
   min-height: 250px;
+  max-height: 330px;
   border-radius: 15px;
   border: 2px solid var(--ink-border);
   overflow: hidden;
@@ -2160,6 +2161,8 @@ code {
   display: flex;
   align-items: center;
   justify-content: center;
+  cursor: crosshair;
+  touch-action: manipulation;
 }
 
 .qr-reader-mount {
@@ -2169,8 +2172,66 @@ code {
 .qr-reader-mount video {
   width: 100% !important;
   height: auto !important;
+  max-height: 330px;
   display: block;
   object-fit: cover;
+}
+
+#qr-reader #qr-shaded-region {
+  display: none !important;
+}
+
+.scanner-live-hud {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  max-width: calc(100% - 20px);
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  background: rgba(13, 27, 25, 0.78);
+  color: #f3f9f7;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.focus-ring {
+  position: absolute;
+  z-index: 6;
+  width: 54px;
+  height: 54px;
+  border-radius: 10px;
+  border: 2.5px solid #ffd86b;
+  box-shadow: 0 0 0 2px rgba(22, 42, 38, 0.6), 0 0 12px rgba(255, 216, 107, 0.65);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  animation: focusRingPop 0.9s ease-out forwards;
+}
+
+@keyframes focusRingPop {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.38);
+  }
+  28% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.95);
+  }
+  70% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1);
+  }
 }
 
 .scanner-overlay {
@@ -2184,9 +2245,9 @@ code {
 
 .scanner-reticle {
   position: relative;
-  width: 78%;
-  max-width: 280px;
-  height: 140px;
+  width: 86%;
+  max-width: 310px;
+  height: 146px;
   border-radius: 14px;
 }
 
@@ -2254,6 +2315,7 @@ code {
 .scanner-status-box {
   position: absolute;
   inset: 0;
+  z-index: 8;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2290,6 +2352,153 @@ code {
   font-weight: 700;
   line-height: 1.35;
   word-break: break-word;
+}
+
+/* Live Camera Controls (Focus, Zoom, Lens) */
+.scanner-camera-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  border: 2px solid var(--ink-border);
+  background: #faf7ef;
+  box-shadow: var(--shadow-retro-xs);
+}
+
+.camera-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.camera-actions-row .btn {
+  flex: 1 1 0;
+  min-width: 90px;
+  padding: 0 10px;
+}
+
+.camera-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1.5px dashed #cfc8b6;
+}
+
+.slider-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.slider-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink-border);
+}
+
+.slider-value {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--brand);
+  min-width: 44px;
+  text-align: right;
+}
+
+.zoom-presets {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.zoom-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--ink-border);
+  background: var(--bg-surface);
+  color: var(--ink-border);
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.zoom-chip.active {
+  background: var(--brand);
+  color: #ffffff;
+}
+
+.zoom-chip:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.focus-mode-toggle {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1.5px solid var(--ink-border);
+  background: var(--bg-subtle);
+}
+
+.focus-mode-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.focus-mode-btn.active {
+  background: var(--ink-border);
+  color: #ffffff;
+}
+
+.focus-slider-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.camera-range {
+  width: 100%;
+  height: 26px;
+  margin: 0;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+.camera-range::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--ink-border);
+  background: #ffd86b;
+  box-shadow: 1px 1px 0 var(--ink-border);
+}
+
+.slider-bounds {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.scanner-focus-tip {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  text-align: center;
 }
 
 .native-camera-bar {

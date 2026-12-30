@@ -218,10 +218,23 @@
       this.isHandlingScan = false;
       this.torchEnabled = false;
       this.torchSupported = false;
+      this.availableCameras = [];
+      this.currentCameraId = null;
+      this.currentCameraIndex = -1;
+      this.focusMode = "auto"; // 'auto' | 'manual'
+      this.focusCapabilities = null;
+      this.zoomCapabilities = null;
+      this.currentZoom = 1;
+      this.currentFocusDistance = null;
+      this.resolution = "";
+      this._applyingConstraint = false;
+      this._pendingFocusDistance = null;
+      this._refocusTimer = null;
       this._attemptId = 0;
       this.onDetected = null;
       this.onStatusChange = null;
       this.onTorchSupport = null;
+      this.onCapabilitiesChange = null;
     }
 
     _getSupportedFormats() {
@@ -269,6 +282,214 @@
     _emitStatus(state, message, errorDetail = "") {
       if (typeof this.onStatusChange === "function") {
         this.onStatusChange({ state, message, errorDetail });
+      }
+    }
+
+    _emitCapabilities() {
+      if (typeof this.onCapabilitiesChange !== "function") return;
+      const focusCaps = this.focusCapabilities;
+      const zoomCaps = this.zoomCapabilities;
+      this.onCapabilitiesChange({
+        isRunning: this.isRunning,
+        resolution: this.resolution,
+        torchSupported: this.torchSupported,
+        torchEnabled: this.torchEnabled,
+        focusMode: this.focusMode,
+        focusAutoSupported: Boolean(focusCaps && focusCaps.autoSupported),
+        focusManualSupported: Boolean(focusCaps && focusCaps.manualSupported),
+        focusDistance:
+          focusCaps && focusCaps.manualSupported
+            ? {
+                min: focusCaps.min,
+                max: focusCaps.max,
+                step: focusCaps.step,
+                value:
+                  this.currentFocusDistance !== null
+                    ? this.currentFocusDistance
+                    : focusCaps.defaultValue,
+              }
+            : null,
+        pointsOfInterestSupported: Boolean(focusCaps && focusCaps.pointsOfInterestSupported),
+        zoomSupported: Boolean(zoomCaps),
+        zoom: zoomCaps
+          ? {
+              min: zoomCaps.min,
+              max: zoomCaps.max,
+              step: zoomCaps.step,
+              value: this.currentZoom,
+            }
+          : null,
+        camerasCount: this.availableCameras.length,
+        currentCameraIndex: this.currentCameraIndex,
+        currentCameraLabel:
+          this.currentCameraIndex >= 0 && this.availableCameras[this.currentCameraIndex]
+            ? this.availableCameras[this.currentCameraIndex].label || ""
+            : "",
+      });
+    }
+
+    _getActiveVideoTrack() {
+      try {
+        const mount = global.document && global.document.getElementById(this.elementId);
+        const video = mount && mount.querySelector("video");
+        const stream = video && video.srcObject;
+        if (stream && typeof stream.getVideoTracks === "function") {
+          const tracks = stream.getVideoTracks();
+          if (tracks && tracks.length > 0) return tracks[0];
+        }
+      } catch (_) {
+        // Ignorar
+      }
+      return null;
+    }
+
+    async _applyTrackAdvanced(advancedObj) {
+      const track = this._getActiveVideoTrack();
+      if (track && typeof track.applyConstraints === "function") {
+        try {
+          await track.applyConstraints({ advanced: [advancedObj] });
+          return true;
+        } catch (_) {
+          // Intentar fallback vía html5-qrcode
+        }
+      }
+      if (this.instance && typeof this.instance.applyVideoConstraints === "function") {
+        try {
+          await this.instance.applyVideoConstraints({ advanced: [advancedObj] });
+          return true;
+        } catch (_) {
+          // No soportado por el navegador/sensor
+        }
+      }
+      return false;
+    }
+
+    _clearRefocusTimer() {
+      if (this._refocusTimer) {
+        clearTimeout(this._refocusTimer);
+        this._refocusTimer = null;
+      }
+    }
+
+    async _inspectAndInitCapabilities(attemptId) {
+      const track = this._getActiveVideoTrack();
+      const caps =
+        track && typeof track.getCapabilities === "function" ? track.getCapabilities() || {} : {};
+      const settings =
+        track && typeof track.getSettings === "function" ? track.getSettings() || {} : {};
+
+      // Resolución real del visor
+      const mount = global.document && global.document.getElementById(this.elementId);
+      const video = mount && mount.querySelector("video");
+      const rw = (video && video.videoWidth) || settings.width || 0;
+      const rh = (video && video.videoHeight) || settings.height || 0;
+      this.resolution = rw > 0 && rh > 0 ? `${rw}×${rh}` : "";
+
+      // Enfoque
+      const focusModes = Array.isArray(caps.focusMode) ? caps.focusMode : [];
+      const autoSupported = focusModes.includes("continuous") || focusModes.includes("single-shot");
+      const hasFocusRange = Boolean(
+        caps.focusDistance &&
+          Number.isFinite(caps.focusDistance.min) &&
+          Number.isFinite(caps.focusDistance.max) &&
+          caps.focusDistance.max > caps.focusDistance.min
+      );
+      const manualSupported = focusModes.includes("manual") && hasFocusRange;
+      const pointsOfInterestSupported = Boolean(caps.pointsOfInterest);
+
+      if (manualSupported) {
+        const min = caps.focusDistance.min;
+        const max = caps.focusDistance.max;
+        const step = caps.focusDistance.step || (max - min) / 40;
+        const defaultValue = Number.isFinite(settings.focusDistance)
+          ? Math.min(max, Math.max(min, settings.focusDistance))
+          : min + (max - min) * 0.3;
+        this.focusCapabilities = {
+          modes: focusModes,
+          autoSupported,
+          manualSupported: true,
+          pointsOfInterestSupported,
+          min,
+          max,
+          step,
+          defaultValue,
+        };
+        this.currentFocusDistance = defaultValue;
+      } else {
+        this.focusCapabilities = {
+          modes: focusModes,
+          autoSupported,
+          manualSupported: false,
+          pointsOfInterestSupported,
+        };
+        this.currentFocusDistance = null;
+      }
+
+      // Activar enfoque continuo automático de inmediato si el sensor lo soporta
+      this.focusMode = "auto";
+      if (focusModes.includes("continuous")) {
+        await this._applyTrackAdvanced({ focusMode: "continuous" });
+      }
+
+      // Zoom
+      if (
+        caps.zoom &&
+        Number.isFinite(caps.zoom.min) &&
+        Number.isFinite(caps.zoom.max) &&
+        caps.zoom.max > caps.zoom.min
+      ) {
+        const zMin = caps.zoom.min;
+        const zMax = Math.max(zMin, Math.min(caps.zoom.max, 4));
+        const zStep = caps.zoom.step || 0.1;
+        const zVal = Number.isFinite(settings.zoom)
+          ? Math.min(zMax, Math.max(zMin, settings.zoom))
+          : zMin;
+        this.zoomCapabilities = { min: zMin, max: zMax, step: zStep };
+        this.currentZoom = zVal;
+      } else {
+        this.zoomCapabilities = null;
+        this.currentZoom = 1;
+      }
+
+      // Linterna
+      this.torchSupported = Boolean(caps.torch);
+      this._detectTorchSupport();
+
+      if (attemptId !== this._attemptId) return;
+
+      // Resolver lista de lentes disponibles sin bloquear el encendido
+      if (settings.deviceId) {
+        this.currentCameraId = settings.deviceId;
+      }
+      this._emitCapabilities();
+
+      if (global.Html5Qrcode && typeof global.Html5Qrcode.getCameras === "function") {
+        try {
+          if (this.availableCameras.length === 0) {
+            const cams = await global.Html5Qrcode.getCameras();
+            if (attemptId !== this._attemptId) return;
+            if (Array.isArray(cams) && cams.length > 0) {
+              this.availableCameras = cams;
+            }
+          }
+          if (this.availableCameras.length > 0) {
+            const matchIdx = this.currentCameraId
+              ? this.availableCameras.findIndex((c) => c.id === this.currentCameraId)
+              : -1;
+            if (matchIdx >= 0) {
+              this.currentCameraIndex = matchIdx;
+            } else if (this.currentCameraIndex < 0) {
+              const rearIdx = this.availableCameras.findIndex((c) =>
+                /back|rear|traser|environment/i.test(c.label || "")
+              );
+              this.currentCameraIndex = rearIdx >= 0 ? rearIdx : 0;
+              this.currentCameraId = this.availableCameras[this.currentCameraIndex].id;
+            }
+          }
+          this._emitCapabilities();
+        } catch (_) {
+          // Ignorar errores de enumeración tardía
+        }
       }
     }
 
@@ -366,6 +587,7 @@
       const formatsToSupport = this._getSupportedFormats();
       this.instance = new global.Html5Qrcode(this.elementId, {
         formatsToSupport,
+        useBarCodeDetectorIfSupported: true,
         verbose: false,
       });
 
@@ -384,11 +606,12 @@
       return attemptId === this._attemptId;
     }
 
-    async start({ onDetected, onStatusChange, onTorchSupport }) {
+    async start({ onDetected, onStatusChange, onTorchSupport, onCapabilitiesChange, preferredCameraId }) {
       const attemptId = ++this._attemptId;
       this.onDetected = onDetected;
       this.onStatusChange = onStatusChange;
       this.onTorchSupport = onTorchSupport;
+      this.onCapabilitiesChange = onCapabilitiesChange;
       this.isHandlingScan = false;
       this.torchEnabled = false;
       this.torchSupported = false;
@@ -432,19 +655,15 @@
       }
 
       this.isStarting = true;
-      this._emitStatus("starting", "Iniciando cámara trasera…");
+      this._emitStatus("starting", preferredCameraId ? "Cambiando de lente…" : "Iniciando cámara trasera HD…");
 
       try {
         const baseConfig = {
-          fps: 12,
-          qrbox: (viewfinderWidth, viewfinderHeight) => {
-            const width = Math.min(300, Math.floor(viewfinderWidth * 0.85));
-            const height = Math.min(150, Math.floor(viewfinderHeight * 0.5));
-            return {
-              width: Math.max(160, width),
-              height: Math.max(96, height),
-            };
-          },
+          fps: 14,
+          qrbox: (viewfinderWidth, viewfinderHeight) => ({
+            width: Math.max(180, Math.min(360, Math.floor(viewfinderWidth * 0.92))),
+            height: Math.max(110, Math.min(200, Math.floor(viewfinderHeight * 0.62))),
+          }),
           experimentalFeatures: {
             useBarCodeDetectorIfSupported: true,
           },
@@ -466,66 +685,143 @@
         let lastError = null;
         let started = false;
 
-        // Estrategia A: cámara trasera exacta ({ facingMode: { exact: "environment" } })
-        try {
-          started = await this._startSingleStrategy(
-            { facingMode: { exact: "environment" } },
-            baseConfig,
-            onSuccess,
-            attemptId
-          );
-        } catch (errA) {
-          lastError = errA;
-          if (isPermissionDeniedError(errA)) throw errA;
-        }
-
-        // Estrategia B: facingMode ideal ("environment") via videoConstraints
-        if (!started && attemptId === this._attemptId) {
-          this._emitStatus("starting", "Probando cámara trasera compatible…");
+        if (preferredCameraId) {
+          // Cambio manual de lente: intentar primero en HD, luego sin restricciones de resolución
           try {
             started = await this._startSingleStrategy(
-              { facingMode: "environment" },
+              preferredCameraId,
               {
                 ...baseConfig,
-                videoConstraints: { facingMode: { ideal: "environment" } },
+                videoConstraints: {
+                  deviceId: { exact: preferredCameraId },
+                  width: { ideal: 1920 },
+                  height: { ideal: 1080 },
+                },
               },
               onSuccess,
               attemptId
             );
-          } catch (errB) {
-            lastError = errB;
-            if (isPermissionDeniedError(errB)) throw errB;
+          } catch (prefErr) {
+            lastError = prefErr;
+            if (isPermissionDeniedError(prefErr)) throw prefErr;
           }
-        }
 
-        // Estrategia C: Enumerar cámaras con Html5Qrcode.getCameras() y probar trasera o primera disponible
-        if (!started && attemptId === this._attemptId) {
-          this._emitStatus("starting", "Buscando cámaras disponibles en el dispositivo…");
-          let cameras = [];
+          if (!started && attemptId === this._attemptId) {
+            try {
+              started = await this._startSingleStrategy(
+                preferredCameraId,
+                baseConfig,
+                onSuccess,
+                attemptId
+              );
+            } catch (prefFallbackErr) {
+              lastError = prefFallbackErr;
+              if (isPermissionDeniedError(prefFallbackErr)) throw prefFallbackErr;
+            }
+          }
+
+          if (started) {
+            this.currentCameraId = preferredCameraId;
+            const foundIdx = this.availableCameras.findIndex((c) => c.id === preferredCameraId);
+            if (foundIdx >= 0) this.currentCameraIndex = foundIdx;
+          }
+        } else {
+          // Estrategia A: cámara trasera exacta en HD 1080p
           try {
-            cameras = await withTimeout(
-              global.Html5Qrcode.getCameras(),
-              CAMERA_START_TIMEOUT_MS,
-              "No se pudieron listar las cámaras del dispositivo."
+            started = await this._startSingleStrategy(
+              { facingMode: { exact: "environment" } },
+              {
+                ...baseConfig,
+                videoConstraints: {
+                  facingMode: { exact: "environment" },
+                  width: { ideal: 1920 },
+                  height: { ideal: 1080 },
+                },
+              },
+              onSuccess,
+              attemptId
             );
-          } catch (enumErr) {
-            lastError = enumErr;
+          } catch (errA) {
+            lastError = errA;
+            if (isPermissionDeniedError(errA)) throw errA;
           }
 
-          if (cameras && cameras.length > 0 && attemptId === this._attemptId) {
-            const rear = cameras.find((c) => /back|rear|traser|environment/i.test(c.label || ""));
-            const ordered = rear
-              ? [rear, ...cameras.filter((c) => c.id !== rear.id)]
-              : cameras;
+          // Estrategia B: facingMode ideal ("environment") en HD 1080p
+          if (!started && attemptId === this._attemptId) {
+            this._emitStatus("starting", "Probando cámara trasera compatible HD…");
+            try {
+              started = await this._startSingleStrategy(
+                { facingMode: "environment" },
+                {
+                  ...baseConfig,
+                  videoConstraints: {
+                    facingMode: { ideal: "environment" },
+                    width: { ideal: 1920 },
+                    height: { ideal: 1080 },
+                  },
+                },
+                onSuccess,
+                attemptId
+              );
+            } catch (errB) {
+              lastError = errB;
+              if (isPermissionDeniedError(errB)) throw errB;
+            }
+          }
 
-            for (const cam of ordered) {
-              if (attemptId !== this._attemptId) return;
-              try {
-                started = await this._startSingleStrategy(cam.id, baseConfig, onSuccess, attemptId);
-                if (started) break;
-              } catch (camErr) {
-                lastError = camErr;
-                if (isPermissionDeniedError(camErr)) throw camErr;
+          // Estrategia C: facingMode ideal sin forzar 1080p (tablets Android antiguas)
+          if (!started && attemptId === this._attemptId) {
+            this._emitStatus("starting", "Probando resolución estándar…");
+            try {
+              started = await this._startSingleStrategy(
+                { facingMode: "environment" },
+                {
+                  ...baseConfig,
+                  videoConstraints: { facingMode: { ideal: "environment" } },
+                },
+                onSuccess,
+                attemptId
+              );
+            } catch (errC) {
+              lastError = errC;
+              if (isPermissionDeniedError(errC)) throw errC;
+            }
+          }
+
+          // Estrategia D: Enumerar cámaras con Html5Qrcode.getCameras() y probar trasera o primera disponible
+          if (!started && attemptId === this._attemptId) {
+            this._emitStatus("starting", "Buscando cámaras disponibles en el dispositivo…");
+            let cameras = [];
+            try {
+              cameras = await withTimeout(
+                global.Html5Qrcode.getCameras(),
+                CAMERA_START_TIMEOUT_MS,
+                "No se pudieron listar las cámaras del dispositivo."
+              );
+            } catch (enumErr) {
+              lastError = enumErr;
+            }
+
+            if (cameras && cameras.length > 0 && attemptId === this._attemptId) {
+              this.availableCameras = cameras;
+              const rear = cameras.find((c) => /back|rear|traser|environment/i.test(c.label || ""));
+              const ordered = rear
+                ? [rear, ...cameras.filter((c) => c.id !== rear.id)]
+                : cameras;
+
+              for (const cam of ordered) {
+                if (attemptId !== this._attemptId) return;
+                try {
+                  started = await this._startSingleStrategy(cam.id, baseConfig, onSuccess, attemptId);
+                  if (started) {
+                    this.currentCameraId = cam.id;
+                    this.currentCameraIndex = cameras.findIndex((c) => c.id === cam.id);
+                    break;
+                  }
+                } catch (camErr) {
+                  lastError = camErr;
+                  if (isPermissionDeniedError(camErr)) throw camErr;
+                }
               }
             }
           }
@@ -544,7 +840,7 @@
         this.isRunning = true;
         this.isStarting = false;
         this._emitStatus("active", "", "");
-        this._detectTorchSupport();
+        await this._inspectAndInitCapabilities(attemptId);
       } catch (err) {
         if (attemptId !== this._attemptId) return;
         this.isRunning = false;
@@ -553,6 +849,182 @@
         const display = this._formatErrorDisplay(err);
         this._emitStatus("error", display.message, display.errorDetail);
       }
+    }
+
+    async setFocusMode(mode) {
+      if (!this.isRunning) return false;
+      this._clearRefocusTimer();
+      const target = mode === "manual" ? "manual" : "auto";
+      const caps = this.focusCapabilities;
+
+      if (target === "manual") {
+        if (!caps || !caps.manualSupported) return false;
+        const dist =
+          this.currentFocusDistance !== null ? this.currentFocusDistance : caps.defaultValue;
+        const ok = await this._applyTrackAdvanced({ focusMode: "manual", focusDistance: dist });
+        if (ok) {
+          this.focusMode = "manual";
+          this.currentFocusDistance = dist;
+          this._emitCapabilities();
+        }
+        return ok;
+      }
+
+      // Auto
+      this.focusMode = "auto";
+      const modes = caps && Array.isArray(caps.modes) ? caps.modes : [];
+      if (modes.includes("continuous")) {
+        await this._applyTrackAdvanced({ focusMode: "continuous" });
+      } else if (modes.includes("single-shot")) {
+        await this._applyTrackAdvanced({ focusMode: "single-shot" });
+      }
+      this._emitCapabilities();
+      return true;
+    }
+
+    async setFocusDistance(distanceVal) {
+      if (!this.isRunning) return false;
+      const caps = this.focusCapabilities;
+      if (!caps || !caps.manualSupported) return false;
+
+      const parsed = Number(distanceVal);
+      if (!Number.isFinite(parsed)) return false;
+      const clamped = Math.min(caps.max, Math.max(caps.min, parsed));
+
+      this._clearRefocusTimer();
+      this.focusMode = "manual";
+      this.currentFocusDistance = clamped;
+      this._emitCapabilities();
+
+      if (this._applyingConstraint) {
+        this._pendingFocusDistance = clamped;
+        return true;
+      }
+
+      this._applyingConstraint = true;
+      let ok = false;
+      try {
+        ok = await this._applyTrackAdvanced({ focusMode: "manual", focusDistance: clamped });
+        while (this._pendingFocusDistance !== null && this.isRunning) {
+          const nextDist = this._pendingFocusDistance;
+          this._pendingFocusDistance = null;
+          ok = await this._applyTrackAdvanced({ focusMode: "manual", focusDistance: nextDist });
+        }
+      } finally {
+        this._applyingConstraint = false;
+      }
+      return ok;
+    }
+
+    async triggerTapFocus(nx = 0.5, ny = 0.5) {
+      if (!this.isRunning) {
+        return { supported: false, mode: "inactive", note: "" };
+      }
+
+      const x = Math.min(0.95, Math.max(0.05, Number.isFinite(nx) ? nx : 0.5));
+      const y = Math.min(0.95, Math.max(0.05, Number.isFinite(ny) ? ny : 0.5));
+
+      try {
+        if (global.navigator && typeof global.navigator.vibrate === "function") {
+          global.navigator.vibrate(20);
+        }
+      } catch (_) {
+        // Ignorar
+      }
+
+      if (this.focusMode === "manual") {
+        return {
+          supported: true,
+          mode: "manual",
+          note: "Enfoque manual activo (usa el deslizador o vuelve a Auto)",
+        };
+      }
+
+      const caps = this.focusCapabilities;
+      const modes = caps && Array.isArray(caps.modes) ? caps.modes : [];
+      this._clearRefocusTimer();
+
+      const scheduleContinuousRestore = () => {
+        if (!modes.includes("continuous")) return;
+        this._refocusTimer = setTimeout(() => {
+          this._refocusTimer = null;
+          if (this.isRunning && this.focusMode === "auto") {
+            this._applyTrackAdvanced({ focusMode: "continuous" });
+          }
+        }, 1200);
+      };
+
+      if (caps && caps.pointsOfInterestSupported && modes.includes("single-shot")) {
+        const ok = await this._applyTrackAdvanced({
+          pointsOfInterest: [{ x, y }],
+          focusMode: "single-shot",
+        });
+        if (ok) {
+          scheduleContinuousRestore();
+          return { supported: true, mode: "poi", note: "Enfocando en ese punto…" };
+        }
+      }
+
+      if (modes.includes("single-shot")) {
+        const ok = await this._applyTrackAdvanced({ focusMode: "single-shot" });
+        if (ok) {
+          scheduleContinuousRestore();
+          return { supported: true, mode: "single-shot", note: "Reenfocando lente…" };
+        }
+      }
+
+      if (modes.includes("continuous")) {
+        const ok = await this._applyTrackAdvanced({ focusMode: "continuous" });
+        if (ok) {
+          return { supported: true, mode: "continuous", note: "Enfoque automático activo" };
+        }
+      }
+
+      return {
+        supported: false,
+        mode: "os-auto",
+        note: "Enfoque del sistema · Mantén a 15–20 cm o usa Zoom",
+      };
+    }
+
+    async setZoom(zoomVal) {
+      if (!this.isRunning || !this.zoomCapabilities) return false;
+      const parsed = Number(zoomVal);
+      if (!Number.isFinite(parsed)) return false;
+      const { min, max } = this.zoomCapabilities;
+      const clamped = Math.min(max, Math.max(min, Math.round(parsed * 10) / 10));
+      const ok = await this._applyTrackAdvanced({ zoom: clamped });
+      if (ok) {
+        this.currentZoom = clamped;
+        this._emitCapabilities();
+      }
+      return ok;
+    }
+
+    async switchCamera() {
+      if (this.availableCameras.length < 2 && global.Html5Qrcode && typeof global.Html5Qrcode.getCameras === "function") {
+        try {
+          const cams = await global.Html5Qrcode.getCameras();
+          if (Array.isArray(cams) && cams.length > 0) {
+            this.availableCameras = cams;
+          }
+        } catch (_) {
+          return false;
+        }
+      }
+      if (this.availableCameras.length < 2) return false;
+
+      const nextIndex = (this.currentCameraIndex + 1) % this.availableCameras.length;
+      const nextCam = this.availableCameras[nextIndex];
+      this.currentCameraIndex = nextIndex;
+      await this.start({
+        onDetected: this.onDetected,
+        onStatusChange: this.onStatusChange,
+        onTorchSupport: this.onTorchSupport,
+        onCapabilitiesChange: this.onCapabilitiesChange,
+        preferredCameraId: nextCam.id,
+      });
+      return true;
     }
 
     async _tryBarcodeDetector(source) {
@@ -587,6 +1059,7 @@
       if (mount) mount.innerHTML = "";
       const fileScanner = new global.Html5Qrcode(this.elementId, {
         formatsToSupport: this._getSupportedFormats(),
+        useBarCodeDetectorIfSupported: true,
         verbose: false,
       });
       try {
@@ -627,12 +1100,11 @@
           decodedText = await this._tryBarcodeDetector(imgData.source);
         }
 
-        // Paso 2: Si tenemos Canvas + imagen cargada, probar variantes optimizadas para fotos
-        // de alta resolución (12MP–48MP de iPhone/Android): redimensionado, recorte central,
-        // alto contraste en escala de grises y rotación 90°.
+        // Paso 2: Variantes optimizadas para fotos de alta resolución (12MP–48MP de iPhone/Android)
         if (!decodedText && imgData && global.document && typeof global.document.createElement === "function") {
           const variants = [
             { label: "full-1280.jpg", maxDim: 1280, cropW: 1, cropH: 1, rotate90: false, highContrast: false },
+            { label: "band-1280.jpg", maxDim: 1280, cropW: 0.94, cropH: 0.38, rotate90: false, highContrast: true },
             { label: "center-1100.jpg", maxDim: 1100, cropW: 0.8, cropH: 0.58, rotate90: false, highContrast: false },
             { label: "center-contrast.jpg", maxDim: 1100, cropW: 0.82, cropH: 0.62, rotate90: false, highContrast: true },
             { label: "rot90-1280.jpg", maxDim: 1280, cropW: 1, cropH: 1, rotate90: true, highContrast: false },
@@ -706,40 +1178,46 @@
           capabilities && typeof capabilities.torchFeature === "function"
             ? capabilities.torchFeature()
             : null;
-        const supported = Boolean(torchFeature && torchFeature.isSupported());
+        const supported = Boolean(this.torchSupported || (torchFeature && torchFeature.isSupported()));
         this.torchSupported = supported;
         if (typeof this.onTorchSupport === "function") {
           this.onTorchSupport(supported, this.torchEnabled);
         }
       } catch (_) {
-        this.torchSupported = false;
+        // Conservar lo detectado desde getCapabilities()
       }
     }
 
     async toggleTorch() {
-      if (!this.instance || !this.isRunning || !this.torchSupported) return false;
-      try {
-        const next = !this.torchEnabled;
-        await this.instance.applyVideoConstraints({
-          advanced: [{ torch: next }],
-        });
+      if (!this.isRunning || !this.torchSupported) return false;
+      const next = !this.torchEnabled;
+      const ok = await this._applyTrackAdvanced({ torch: next });
+      if (ok) {
         this.torchEnabled = next;
         if (typeof this.onTorchSupport === "function") {
           this.onTorchSupport(true, this.torchEnabled);
         }
-        return this.torchEnabled;
-      } catch (_) {
-        return this.torchEnabled;
+        this._emitCapabilities();
       }
+      return this.torchEnabled;
     }
 
     async _stopInternal() {
+      this._clearRefocusTimer();
       const inst = this.instance;
       this.instance = null;
       this.isRunning = false;
       this.isStarting = false;
       this.torchEnabled = false;
       this.torchSupported = false;
+      this.focusMode = "auto";
+      this.focusCapabilities = null;
+      this.zoomCapabilities = null;
+      this.currentZoom = 1;
+      this.currentFocusDistance = null;
+      this.resolution = "";
+      this._pendingFocusDistance = null;
+      this._applyingConstraint = false;
 
       if (inst) {
         try {
@@ -767,6 +1245,8 @@
       } catch (_) {
         // Ignorar
       }
+
+      this._emitCapabilities();
     }
 
     async stop() {
