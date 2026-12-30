@@ -1,14 +1,227 @@
 /**
  * Lógica principal de la aplicación de inventario — Clínica Veterinaria Amalah.
- * - Fuente única de verdad: tabla "inventory" en Supabase con Realtime (postgres_changes).
- * - Escáner de cámara trasera + captura directa en formulario.
- * - Modal de producto mobile-first sin ceros estorbosos, modo pieza/caja y semáforo financiero.
+ * - Fuente única de verdad: tablas "inventory" e "inventory_movements" en Supabase Realtime.
+ * - 4 presentaciones veterinarias intuitivas (Pieza/Frasco/Shampoo, Caja con tabletas, Blíster/Sobre, Dosis/Frasco ml).
+ * - Formato inteligente de precios/costos (enteros sin .00 innecesario, decimales respetados).
+ * - Feedback "¡Pum!" con toast animado, rebote numérico y vibración háptica.
  */
 (function (global) {
   "use strict";
 
   /* ========================================================================
-     Funciones puras de cálculo y formato (exportables para pruebas unitarias)
+     Presentaciones veterinarias y helpers puros (exportables para tests)
+     ======================================================================== */
+
+  const PRESENTATION_META = {
+    piece: {
+      key: "piece",
+      label: "Pieza / Frasco / Shampoo",
+      hasPackField: false,
+      packLabel: "",
+      packPlaceholder: "",
+      packRequired: false,
+      costLabel: "Costo de compra ($)",
+      priceLabel: "Precio venta / pieza ($)",
+      finCostLabel: "Costo / pza",
+      finPriceLabel: "Venta / pza",
+      finProfitLabel: "Ganancia / pza",
+      unitToggleLabel: "Unid.",
+      packToggleLabel: "Cajas",
+    },
+    box_tablets: {
+      key: "box_tablets",
+      label: "Caja con tabletas / cápsulas",
+      hasPackField: true,
+      packLabel: "¿Cuántas tabletas trae la caja?",
+      packPlaceholder: "Ej. 30",
+      packRequired: true,
+      costLabel: "Costo de la caja completa ($)",
+      priceLabel: "Precio venta / tableta ($)",
+      finCostLabel: "Costo / tab",
+      finPriceLabel: "Venta / tab",
+      finProfitLabel: "Ganancia / tab",
+      unitToggleLabel: "Tab.",
+      packToggleLabel: "Cajas",
+    },
+    blister: {
+      key: "blister",
+      label: "Blíster / Sobre",
+      hasPackField: true,
+      packLabel: "¿Cuántas piezas trae el blíster?",
+      packPlaceholder: "Ej. 10",
+      packRequired: true,
+      costLabel: "Costo del blíster completo ($)",
+      priceLabel: "Precio venta / pieza ($)",
+      finCostLabel: "Costo / pza",
+      finPriceLabel: "Venta / pza",
+      finProfitLabel: "Ganancia / pza",
+      unitToggleLabel: "Piezas",
+      packToggleLabel: "Blísters",
+    },
+    dose_ml: {
+      key: "dose_ml",
+      label: "Dosis / Frasco ml",
+      hasPackField: true,
+      packLabel: "¿Cuántas dosis o ml trae el frasco? (opcional)",
+      packPlaceholder: "Ej. 10",
+      packRequired: false,
+      costLabel: "Costo del frasco completo ($)",
+      priceLabel: "Precio venta / dosis o ml ($)",
+      finCostLabel: "Costo / dosis",
+      finPriceLabel: "Venta / dosis",
+      finProfitLabel: "Ganancia / u",
+      unitToggleLabel: "Dosis/ml",
+      packToggleLabel: "Frascos",
+    },
+  };
+
+  function inferPresentation(item) {
+    if (!item) return "piece";
+    if (item.presentation && PRESENTATION_META[item.presentation]) {
+      return item.presentation;
+    }
+    return Number(item.units_per_box) > 1 ? "box_tablets" : "piece";
+  }
+
+  function getUnitTerms(presentation, productName = "") {
+    const pres = PRESENTATION_META[presentation] ? presentation : "piece";
+    const name = String(productName || "");
+
+    if (pres === "box_tablets") {
+      return {
+        singular: "tableta",
+        plural: "tabletas",
+        short: "tab",
+        packSingular: "caja",
+        packPlural: "cajas",
+      };
+    }
+
+    if (pres === "blister") {
+      return {
+        singular: "pieza",
+        plural: "piezas",
+        short: "pza",
+        packSingular: "blíster",
+        packPlural: "blísters",
+      };
+    }
+
+    if (pres === "dose_ml") {
+      const isMl = /\bml\b|jarabe|gotas|suspensi[oó]n|soluci[oó]n|mililitro/i.test(name);
+      if (isMl) {
+        return {
+          singular: "ml",
+          plural: "ml",
+          short: "ml",
+          packSingular: "frasco",
+          packPlural: "frascos",
+        };
+      }
+      return {
+        singular: "dosis",
+        plural: "dosis",
+        short: "dosis",
+        packSingular: "frasco",
+        packPlural: "frascos",
+      };
+    }
+
+    // piece: diferenciar frasco/shampoo vs pieza genérica según el nombre
+    const isBottle =
+      /shampoo|champ[uú]|jarabe|frasco|botella|gotas|suero|soluci[oó]n|spray|loci[oó]n|aceite|jab[oó]n|enjuague/i.test(
+        name
+      );
+    if (isBottle) {
+      return {
+        singular: "frasco",
+        plural: "frascos",
+        short: "frasco",
+        packSingular: "",
+        packPlural: "",
+      };
+    }
+
+    return {
+      singular: "pieza",
+      plural: "piezas",
+      short: "pza",
+      packSingular: "",
+      packPlural: "",
+    };
+  }
+
+  function formatQuantity(count, singular, plural) {
+    const n = Math.abs(parseInt(count, 10) || 0);
+    return `${n} ${n === 1 ? singular : plural}`;
+  }
+
+  function formatPresentationSummary(item) {
+    if (!item) return "Por pieza";
+    const pres = inferPresentation(item);
+    const u = Math.max(1, parseInt(item.units_per_box, 10) || 1);
+    const terms = getUnitTerms(pres, item.name);
+
+    if (pres === "box_tablets") {
+      return `Caja con ${u} ${u === 1 ? "tableta" : "tabletas"}`;
+    }
+    if (pres === "blister") {
+      return `Blíster con ${u} ${u === 1 ? "pieza" : "piezas"}`;
+    }
+    if (pres === "dose_ml") {
+      return u > 1
+        ? `Frasco con ${u} ${terms.plural}`
+        : `Por ${terms.singular} / frasco`;
+    }
+    return `Por ${terms.singular}`;
+  }
+
+  function formatBoxBreakdown(stockUnitsOrItem, maybeUnitsPerBox, maybePresentation, maybeName) {
+    let stockUnits = 0;
+    let unitsPerBox = 1;
+    let presentation = "piece";
+    let productName = "";
+
+    if (stockUnitsOrItem && typeof stockUnitsOrItem === "object") {
+      stockUnits = Math.max(0, parseInt(stockUnitsOrItem.stock_units, 10) || 0);
+      unitsPerBox = Math.max(1, parseInt(stockUnitsOrItem.units_per_box, 10) || 1);
+      presentation = inferPresentation(stockUnitsOrItem);
+      productName = stockUnitsOrItem.name || "";
+    } else {
+      stockUnits = Math.max(0, parseInt(stockUnitsOrItem, 10) || 0);
+      unitsPerBox = Math.max(1, parseInt(maybeUnitsPerBox, 10) || 1);
+      presentation = maybePresentation || (unitsPerBox > 1 ? "box_tablets" : "piece");
+      productName = maybeName || "";
+    }
+
+    const terms = getUnitTerms(presentation, productName);
+
+    if (unitsPerBox <= 1) {
+      return `Quedan ${formatQuantity(stockUnits, terms.singular, terms.plural)}`;
+    }
+
+    const packSing = terms.packSingular || "caja";
+    const packPlur = terms.packPlural || "cajas";
+    const fullPacks = Math.floor(stockUnits / unitsPerBox);
+    const remUnits = stockUnits % unitsPerBox;
+
+    if (fullPacks === 0) {
+      return `Quedan ${formatQuantity(remUnits, terms.singular, terms.plural)} sueltas (${packSing} × ${unitsPerBox})`;
+    }
+    if (remUnits === 0) {
+      const packWord = fullPacks === 1 ? packSing : packPlur;
+      const adj = fullPacks === 1 ? (packSing === "caja" ? "completa" : "completo") : packSing === "caja" ? "completas" : "completos";
+      return `${fullPacks} ${packWord} ${adj} (${packSing} con ${unitsPerBox} ${terms.plural})`;
+    }
+    return `${fullPacks} ${fullPacks === 1 ? packSing : packPlur} y ${formatQuantity(
+      remUnits,
+      terms.singular,
+      terms.plural
+    )} (× ${unitsPerBox})`;
+  }
+
+  /* ========================================================================
+     Sanitización y formato inteligente de precios y costos
      ======================================================================== */
 
   function sanitizeDecimalInput(raw) {
@@ -36,21 +249,71 @@
     return Number.isFinite(num) ? num : null;
   }
 
-  function computeFinancials({ purchaseMode, unitsPerBox, boxCost, unitPrice }) {
-    const safeUnits = purchaseMode === "box" ? Math.max(1, Number(unitsPerBox) || 0) : 1;
+  function formatMoney(val) {
+    const num = Number.isFinite(Number(val)) ? Number(val) : 0;
+    const rounded = Math.round(num * 100) / 100;
+    const isInt = Math.abs(rounded - Math.round(rounded)) < 0.0001;
+    if (isInt) {
+      return "$" + Math.round(rounded).toLocaleString("es-MX");
+    }
+    return (
+      "$" +
+      rounded.toLocaleString("es-MX", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })
+    );
+  }
+
+  function formatSignedMoney(val) {
+    const num = Number.isFinite(Number(val)) ? Number(val) : 0;
+    const rounded = Math.round(num * 100) / 100;
+    if (Math.abs(rounded) < 0.004) return "$0";
+    const absStr = formatMoney(Math.abs(rounded));
+    return rounded > 0 ? `+${absStr}` : `−${absStr}`;
+  }
+
+  function formatEditableNumber(val) {
+    const num = Number(val);
+    if (!Number.isFinite(num) || num === 0) return "";
+    const rounded = Math.round(num * 100) / 100;
+    if (Math.abs(rounded - Math.round(rounded)) < 0.0001) {
+      return String(Math.round(rounded));
+    }
+    return rounded.toFixed(2);
+  }
+
+  function formatPercent(pct) {
+    const num = Number.isFinite(Number(pct)) ? Number(pct) : 0;
+    const rounded = Math.round(num * 10) / 10;
+    const str = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+    if (rounded > 0) return `+${str}%`;
+    return `${str}%`;
+  }
+
+  function isPackPresentation(presentation, purchaseMode, unitsPerBox) {
+    if (presentation) {
+      if (presentation === "box_tablets" || presentation === "blister") return true;
+      if (presentation === "dose_ml") return Number(unitsPerBox) > 1;
+      return false;
+    }
+    return purchaseMode === "box";
+  }
+
+  function computeFinancials({ presentation, purchaseMode, unitsPerBox, boxCost, unitPrice }) {
+    const usesPack = isPackPresentation(presentation, purchaseMode, unitsPerBox);
+    const safeUnits = usesPack ? Math.max(1, Number(unitsPerBox) || 0) : 1;
     const hasCost = boxCost !== null && boxCost !== undefined && Number.isFinite(boxCost);
     const hasPrice = unitPrice !== null && unitPrice !== undefined && Number.isFinite(unitPrice);
     const numericBoxCost = hasCost ? Math.max(0, boxCost) : 0;
     const numericPrice = hasPrice ? Math.max(0, unitPrice) : 0;
 
-    const unitCost =
-      purchaseMode === "box"
-        ? safeUnits > 0
-          ? numericBoxCost / safeUnits
-          : 0
-        : numericBoxCost;
+    const unitCost = usesPack
+      ? safeUnits > 0
+        ? numericBoxCost / safeUnits
+        : 0
+      : numericBoxCost;
 
-    // Si aún no se ingresa ni costo ni precio, o falta precio de venta, estado gris neutro
     if (!hasPrice && !hasCost) {
       return {
         unitCost: 0,
@@ -125,17 +388,6 @@
     return Math.round(b * u);
   }
 
-  function formatBoxBreakdown(stockUnits, unitsPerBox) {
-    const u = Math.max(1, parseInt(unitsPerBox, 10) || 1);
-    const s = Math.max(0, parseInt(stockUnits, 10) || 0);
-    if (u <= 1) return "";
-    const fullBoxes = Math.floor(s / u);
-    const remUnits = s % u;
-    if (fullBoxes === 0) return `${remUnits} ${remUnits === 1 ? "unidad suelta" : "unidades sueltas"} (caja × ${u})`;
-    if (remUnits === 0) return `${fullBoxes} ${fullBoxes === 1 ? "caja completa" : "cajas completas"} (× ${u} u)`;
-    return `${fullBoxes} ${fullBoxes === 1 ? "caja" : "cajas"} y ${remUnits} u (× ${u}/caja)`;
-  }
-
   function getExpirationStatus(expirationDateStr, nowDate) {
     if (!expirationDateStr) return null;
     const parts = String(expirationDateStr).slice(0, 10).split("-").map(Number);
@@ -155,28 +407,59 @@
     return Number(item.stock_units) <= Number(item.min_stock_alert);
   }
 
-  function formatMoney(val) {
-    const num = Number.isFinite(Number(val)) ? Number(val) : 0;
-    return "$" + num.toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  function formatRelativeTime(isoStr, nowMs = Date.now()) {
+    const ts = new Date(isoStr).getTime();
+    if (!Number.isFinite(ts)) return "hace un momento";
+    const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+    if (diffSec < 45) return "hace un momento";
+    const mins = Math.floor(diffSec / 60);
+    if (mins < 60) return `hace ${mins} min`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `hace ${hrs} h`;
+    try {
+      return new Date(ts).toLocaleString("es-MX", {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch (_) {
+      return isoStr.slice(0, 10);
+    }
   }
 
-  function formatSignedMoney(val) {
-    const num = Number.isFinite(Number(val)) ? Number(val) : 0;
-    const abs = Math.abs(num).toLocaleString("es-MX", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
-    if (num > 0.004) return `+$${abs}`;
-    if (num < -0.004) return `-$${abs}`;
-    return `$0.00`;
-  }
+  function buildStockChangeCopy(item, actualDelta, nextStock, { isPackStep = false } = {}) {
+    const pres = inferPresentation(item);
+    const terms = getUnitTerms(pres, item.name);
+    const u = Math.max(1, parseInt(item.units_per_box, 10) || 1);
+    const absDelta = Math.abs(actualDelta);
+    const isPositive = actualDelta > 0;
+    const sign = isPositive ? "+" : "−";
 
-  function formatPercent(pct) {
-    const num = Number.isFinite(Number(pct)) ? Number(pct) : 0;
-    const rounded = Math.round(num * 10) / 10;
-    const str = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
-    if (rounded > 0) return `+${str}%`;
-    return `${str}%`;
+    let detail = "";
+    const treatedAsPack = isPackStep && u > 1 && absDelta % u === 0 && terms.packSingular;
+
+    if (treatedAsPack) {
+      const packs = absDelta / u;
+      const packLabel = packs === 1 ? terms.packSingular : terms.packPlural;
+      const unitLabel = formatQuantity(absDelta, terms.singular, terms.plural);
+      detail = `${sign}${packs} ${packLabel} (${sign}${unitLabel})`;
+    } else {
+      detail = `${sign}${formatQuantity(absDelta, terms.singular, terms.plural)}`;
+    }
+
+    let tail = "";
+    if (!isPositive) {
+      tail = nextStock === 0 ? "Quedan 0 (¡Agotado!)" : `Quedan ${nextStock}`;
+    } else {
+      tail = `Ahora tienes ${nextStock}`;
+    }
+
+    return {
+      type: isPositive ? "entrada" : "salida",
+      detail,
+      toastMessage: `${detail} de ${item.name} · ${tail}`,
+    };
   }
 
   function escapeHtml(str) {
@@ -189,19 +472,27 @@
   }
 
   const helpers = {
+    PRESENTATION_META,
+    inferPresentation,
+    getUnitTerms,
+    formatQuantity,
+    formatPresentationSummary,
+    formatBoxBreakdown,
     sanitizeDecimalInput,
     sanitizeIntegerInput,
     parseDecimal,
     parseInteger,
+    formatMoney,
+    formatSignedMoney,
+    formatEditableNumber,
+    formatPercent,
     computeFinancials,
     computeSuggestedPrice,
     computeTotalUnitsFromBoxes,
-    formatBoxBreakdown,
     getExpirationStatus,
     isLowStock,
-    formatMoney,
-    formatSignedMoney,
-    formatPercent,
+    formatRelativeTime,
+    buildStockChangeCopy,
   };
 
   if (typeof module !== "undefined" && module.exports) {
@@ -213,12 +504,13 @@
   }
 
   /* ========================================================================
-     SQL de referencia para copiar desde el modal de configuración
+     SQL completo de referencia (idempotente) para copiar desde la app
      ======================================================================== */
   const SCHEMA_SQL_SNIPPET = `create table if not exists public.inventory (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   barcode text,
+  presentation text not null default 'piece',
   units_per_box integer not null default 1 check (units_per_box >= 1),
   min_stock_alert integer not null default 0 check (min_stock_alert >= 0),
   box_cost numeric(12, 2) not null default 0 check (box_cost >= 0),
@@ -228,10 +520,46 @@
   expiration_date date,
   updated_at timestamptz not null default now()
 );
+alter table public.inventory add column if not exists presentation text;
+update public.inventory set presentation = case when units_per_box > 1 then 'box_tablets' else 'piece' end where presentation is null;
+alter table public.inventory alter column presentation set default 'piece';
+alter table public.inventory alter column presentation set not null;
+alter table public.inventory drop constraint if exists inventory_presentation_check;
+alter table public.inventory add constraint inventory_presentation_check check (presentation in ('piece', 'box_tablets', 'blister', 'dose_ml'));
+
+create table if not exists public.inventory_movements (
+  id uuid primary key default gen_random_uuid(),
+  inventory_id uuid references public.inventory(id) on delete set null,
+  product_name text not null,
+  type text not null check (type in ('entrada', 'salida', 'alta', 'edicion')),
+  delta_units integer not null default 0,
+  detail text not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists inventory_movements_created_at_idx on public.inventory_movements (created_at desc);
+
 alter table public.inventory replica identity full;
-alter publication supabase_realtime add table public.inventory;
+alter table public.inventory_movements replica identity full;
+do $$
+begin
+  if not exists (select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename='inventory') then
+    alter publication supabase_realtime add table public.inventory;
+  end if;
+  if not exists (select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename='inventory_movements') then
+    alter publication supabase_realtime add table public.inventory_movements;
+  end if;
+end $$;
+
 alter table public.inventory enable row level security;
-create policy "Amalah full access" on public.inventory for all to anon, authenticated using (true) with check (true);`;
+drop policy if exists "Amalah full access" on public.inventory;
+create policy "Amalah full access" on public.inventory for all to anon, authenticated using (true) with check (true);
+alter table public.inventory_movements enable row level security;
+drop policy if exists "Amalah movimientos lectura" on public.inventory_movements;
+create policy "Amalah movimientos lectura" on public.inventory_movements for select to anon, authenticated using (true);
+drop policy if exists "Amalah movimientos insercion" on public.inventory_movements;
+create policy "Amalah movimientos insercion" on public.inventory_movements for insert to anon, authenticated with check (true);
+drop policy if exists "Amalah movimientos eliminacion" on public.inventory_movements;
+create policy "Amalah movimientos eliminacion" on public.inventory_movements for delete to anon, authenticated using (true);`;
 
   /* ========================================================================
      Estado en memoria de la app (sincronizado con Supabase)
@@ -240,24 +568,27 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
   const scanner = new global.AmalahScanner.BarcodeScannerController("qr-reader");
 
   const state = {
+    activeView: "inventory", // 'inventory' | 'movements'
     items: [],
+    movements: [],
+    movementsFilter: "all", // 'all' | 'entrada' | 'salida' | 'cambios'
+    movementsTableMissing: false,
+    unseenMovements: 0,
     filter: "all", // 'all' | 'low' | 'expiring'
     search: "",
     loading: false,
     error: null,
-    realtimeStatus: "unconfigured", // 'live' | 'connecting' | 'unconfigured' | 'error' | 'offline'
+    realtimeStatus: "unconfigured",
     selectedProductId: null,
     deleteConfirmArmed: false,
     scannerPurpose: "lookup", // 'lookup' | 'form'
     form: {
       editingId: null,
-      purchaseMode: "unit", // 'unit' | 'box'
+      presentation: "piece", // 'piece' | 'box_tablets' | 'blister' | 'dose_ml'
       editStockInputMode: "units", // 'units' | 'boxes'
-      lotExpanded: false,
       saving: false,
     },
-    stockQueues: new Map(), // id -> Promise chain (evita carreras en toques rápidos +1/-1)
-    flashTimers: new Map(),
+    stockQueues: new Map(), // id -> Promise chain
   };
 
   /* ========================================================================
@@ -267,13 +598,22 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     realtimeStatusBtn: document.getElementById("realtime-status-btn"),
     realtimeStatusLabel: document.getElementById("realtime-status-label"),
     btnOpenSettings: document.getElementById("btn-open-settings"),
+    btnRefresh: document.getElementById("btn-refresh"),
+
+    // Main view tabs
+    tabInventory: document.getElementById("tab-view-inventory"),
+    tabMovements: document.getElementById("tab-view-movements"),
+    navCountInventory: document.getElementById("nav-count-inventory"),
+    navCountMovements: document.getElementById("nav-count-movements"),
+    movementsNewDot: document.getElementById("movements-new-dot"),
+    inventoryToolbar: document.getElementById("inventory-toolbar"),
+
     searchInput: document.getElementById("search-input"),
     btnClearSearch: document.getElementById("btn-clear-search"),
     filterChips: Array.from(document.querySelectorAll(".filter-chip")),
     countAll: document.getElementById("count-all"),
     countLow: document.getElementById("count-low"),
     countExpiring: document.getElementById("count-expiring"),
-    btnRefresh: document.getElementById("btn-refresh"),
 
     setupState: document.getElementById("setup-state"),
     btnSetupConnect: document.getElementById("btn-setup-connect"),
@@ -288,6 +628,15 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     btnEmptyScan: document.getElementById("btn-empty-scan"),
     btnEmptyAdd: document.getElementById("btn-empty-add"),
     inventoryList: document.getElementById("inventory-list"),
+
+    // Movements view
+    movementsView: document.getElementById("movements-view"),
+    movFilterChips: Array.from(document.querySelectorAll(".mov-filter-chip")),
+    movementsSetupCard: document.getElementById("movements-setup-card"),
+    btnCopyMovementsSql: document.getElementById("btn-copy-movements-sql"),
+    btnRetryMovements: document.getElementById("btn-retry-movements"),
+    movementsEmptyState: document.getElementById("movements-empty-state"),
+    movementsList: document.getElementById("movements-list"),
 
     btnScanMain: document.getElementById("btn-scan-main"),
     btnNewProduct: document.getElementById("btn-new-product"),
@@ -314,12 +663,15 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     detailStockHero: document.getElementById("detail-stock-hero"),
     detailMinAlertLabel: document.getElementById("detail-min-alert-label"),
     detailStockCount: document.getElementById("detail-stock-count"),
+    detailStockUnit: document.getElementById("detail-stock-unit"),
     detailStockBoxes: document.getElementById("detail-stock-boxes"),
     btnOutBox: document.getElementById("btn-out-box"),
     btnInBox: document.getElementById("btn-in-box"),
     detailCustomQty: document.getElementById("detail-custom-qty"),
     btnCustomOut: document.getElementById("btn-custom-out"),
     btnCustomIn: document.getElementById("btn-custom-in"),
+    detailUnitPriceLabel: document.getElementById("detail-unit-price-label"),
+    detailUnitCostLabel: document.getElementById("detail-unit-cost-label"),
     detailUnitPrice: document.getElementById("detail-unit-price"),
     detailUnitCost: document.getElementById("detail-unit-cost"),
     detailMargin: document.getElementById("detail-margin"),
@@ -341,30 +693,35 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     fieldName: document.getElementById("field-name"),
     fieldBarcode: document.getElementById("field-barcode"),
     btnScanBarcodeField: document.getElementById("btn-scan-barcode-field"),
-    modeUnitBtn: document.getElementById("mode-unit-btn"),
-    modeBoxBtn: document.getElementById("mode-box-btn"),
+    presentationBtns: Array.from(document.querySelectorAll(".presentation-btn")),
     unitsPerBoxGroup: document.getElementById("units-per-box-group"),
+    labelUnitsPerBox: document.getElementById("label-units-per-box"),
     fieldUnitsPerBox: document.getElementById("field-units-per-box"),
     labelBoxCost: document.getElementById("label-box-cost"),
     fieldBoxCost: document.getElementById("field-box-cost"),
+    labelUnitPrice: document.getElementById("label-unit-price"),
     unitCostHint: document.getElementById("unit-cost-hint"),
     fieldUnitPrice: document.getElementById("field-unit-price"),
     marginChips: Array.from(document.querySelectorAll(".margin-chip")),
     financialSummary: document.getElementById("financial-summary"),
     financialStatusText: document.getElementById("financial-status-text"),
     financialPercentBadge: document.getElementById("financial-percent-badge"),
+    finLabelCost: document.getElementById("fin-label-cost"),
+    finLabelPrice: document.getElementById("fin-label-price"),
+    finLabelProfit: document.getElementById("fin-label-profit"),
     finUnitCost: document.getElementById("fin-unit-cost"),
     finUnitPrice: document.getElementById("fin-unit-price"),
     finProfit: document.getElementById("fin-profit"),
     labelStock: document.getElementById("label-stock"),
+    labelMinAlert: document.getElementById("label-min-alert"),
     editStockUnitToggle: document.getElementById("edit-stock-unit-toggle"),
+    editStockUnitsBtn: document.getElementById("edit-stock-units-btn"),
+    editStockPacksBtn: document.getElementById("edit-stock-packs-btn"),
     editStockToggleBtns: Array.from(document.querySelectorAll(".mini-toggle-btn")),
     fieldStock: document.getElementById("field-stock"),
     fieldMinAlert: document.getElementById("field-min-alert"),
     boxConversionBanner: document.getElementById("box-conversion-banner"),
     boxConversionText: document.getElementById("box-conversion-text"),
-    btnToggleLotSection: document.getElementById("btn-toggle-lot-section"),
-    lotExpiryPanel: document.getElementById("lot-expiry-panel"),
     fieldLot: document.getElementById("field-lot"),
     fieldExpiration: document.getElementById("field-expiration"),
     formErrorMsg: document.getElementById("form-error-msg"),
@@ -384,20 +741,63 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
   };
 
   /* ========================================================================
-     Toasts y utilidades de UI
+     Feedback "¡Pum!", vibración háptica y toasts
      ======================================================================== */
 
+  function triggerHaptic(ms = 40) {
+    try {
+      if (global.navigator && typeof global.navigator.vibrate === "function") {
+        global.navigator.vibrate(ms);
+      }
+    } catch (_) {
+      // Ignorar en navegadores sin vibración
+    }
+  }
+
   function showToast(message, type = "info", durationMs = 2800) {
+    while (els.toastContainer.children.length >= 2) {
+      els.toastContainer.firstElementChild.remove();
+    }
     const toast = document.createElement("div");
     toast.className = `toast toast-${type}`;
     toast.textContent = message;
     els.toastContainer.appendChild(toast);
     setTimeout(() => {
-      toast.style.opacity = "0";
-      toast.style.transform = "translateY(-8px)";
-      toast.style.transition = "opacity 0.2s ease, transform 0.2s ease";
+      toast.classList.add("toast-exit");
       setTimeout(() => toast.remove(), 220);
     }, durationMs);
+  }
+
+  function showPumToast(message, direction = "in", durationMs = 3400) {
+    triggerHaptic(40);
+    while (els.toastContainer.children.length >= 2) {
+      els.toastContainer.firstElementChild.remove();
+    }
+    const toast = document.createElement("div");
+    const variant =
+      direction === "out"
+        ? "toast-pum-out"
+        : direction === "alta"
+        ? "toast-pum-alta"
+        : "toast-pum-in";
+    toast.className = `toast toast-pum ${variant}`;
+    const tag = direction === "out" ? "SALIDA" : direction === "alta" ? "ALTA" : "ENTRADA";
+    toast.innerHTML = `
+      <span class="pum-tag">${tag}</span>
+      <span class="pum-text">${escapeHtml(message)}</span>
+    `;
+    els.toastContainer.appendChild(toast);
+    setTimeout(() => {
+      toast.classList.add("toast-exit");
+      setTimeout(() => toast.remove(), 220);
+    }, durationMs);
+  }
+
+  function triggerNumberBounce(el) {
+    if (!el) return;
+    el.classList.remove("num-bounce");
+    void el.offsetWidth;
+    el.classList.add("num-bounce");
   }
 
   function updateBodyModalLock() {
@@ -453,6 +853,37 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
   }
 
   /* ========================================================================
+     Cambio de vista principal: Inventario / Movimientos
+     ======================================================================== */
+
+  function setActiveView(view) {
+    state.activeView = view === "movements" ? "movements" : "inventory";
+    const isMov = state.activeView === "movements";
+
+    els.tabInventory.classList.toggle("active", !isMov);
+    els.tabInventory.setAttribute("aria-selected", String(!isMov));
+    els.tabMovements.classList.toggle("active", isMov);
+    els.tabMovements.setAttribute("aria-selected", String(isMov));
+
+    els.inventoryToolbar.classList.toggle("hidden", isMov);
+
+    if (isMov) {
+      state.unseenMovements = 0;
+      els.movementsNewDot.classList.add("hidden");
+      els.setupState.classList.add("hidden");
+      els.errorState.classList.add("hidden");
+      els.loadingState.classList.add("hidden");
+      els.emptyState.classList.add("hidden");
+      els.inventoryList.classList.add("hidden");
+      els.movementsView.classList.remove("hidden");
+      renderMovements();
+    } else {
+      els.movementsView.classList.add("hidden");
+      renderInventory();
+    }
+  }
+
+  /* ========================================================================
      Gestión de inventario en memoria + Realtime
      ======================================================================== */
 
@@ -460,8 +891,9 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     return items.sort((a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" }));
   }
 
-  function upsertItemLocal(row, flash = false) {
+  function upsertItemLocal(row, flashMeta = null) {
     if (!row || !row.id) return;
+    const prev = getItemById(row.id);
     const idx = state.items.findIndex((it) => it.id === row.id);
     if (idx >= 0) {
       state.items[idx] = row;
@@ -469,16 +901,32 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
       state.items.push(row);
     }
     sortItems(state.items);
-    renderInventory(flash ? row.id : null);
+
+    let flashDir = null;
+    if (flashMeta === true) {
+      if (prev && row.stock_units > prev.stock_units) flashDir = "in";
+      else if (prev && row.stock_units < prev.stock_units) flashDir = "out";
+      else flashDir = "neutral";
+    } else if (typeof flashMeta === "string") {
+      flashDir = flashMeta;
+    }
+
+    updateFilterCounts();
+    if (state.activeView === "inventory") {
+      renderInventory(flashDir ? row.id : null, flashDir);
+    }
     if (state.selectedProductId === row.id && !els.detailModal.classList.contains("hidden")) {
-      renderProductDetail(row);
+      renderProductDetail(row, Boolean(flashDir));
     }
   }
 
   function removeItemLocal(id) {
     if (!id) return;
     state.items = state.items.filter((it) => it.id !== id);
-    renderInventory();
+    updateFilterCounts();
+    if (state.activeView === "inventory") {
+      renderInventory();
+    }
     if (state.selectedProductId === id && !els.detailModal.classList.contains("hidden")) {
       closeDetailModal();
       showToast("Este producto fue eliminado desde otro dispositivo.", "warning");
@@ -498,7 +946,8 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
         if (!exp || (exp.level !== "expired" && exp.level !== "soon")) return false;
       }
       if (!q) return true;
-      const haystack = `${item.name} ${item.barcode || ""} ${item.lot || ""}`.toLowerCase();
+      const presLabel = formatPresentationSummary(item);
+      const haystack = `${item.name} ${item.barcode || ""} ${item.lot || ""} ${presLabel}`.toLowerCase();
       return haystack.includes(q);
     });
   }
@@ -514,6 +963,8 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     els.countAll.textContent = String(total);
     els.countLow.textContent = String(lowCount);
     els.countExpiring.textContent = String(expCount);
+    els.navCountInventory.textContent = String(total);
+    els.navCountMovements.textContent = String(state.movements.length);
 
     const lowBtn = document.getElementById("filter-low");
     const expBtn = document.getElementById("filter-expiring");
@@ -521,8 +972,17 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     expBtn && expBtn.classList.toggle("has-alert", expCount > 0);
   }
 
-  function renderInventory(flashId = null) {
+  function renderInventory(flashId = null, flashDir = "neutral") {
     updateFilterCounts();
+
+    if (state.activeView !== "inventory") {
+      els.setupState.classList.add("hidden");
+      els.errorState.classList.add("hidden");
+      els.loadingState.classList.add("hidden");
+      els.emptyState.classList.add("hidden");
+      els.inventoryList.classList.add("hidden");
+      return;
+    }
 
     if (!service.isConfigured()) {
       els.setupState.classList.remove("hidden");
@@ -584,16 +1044,27 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
       .map((item) => {
         const low = isLowStock(item);
         const out = item.stock_units <= 0;
+        const pres = inferPresentation(item);
+        const terms = getUnitTerms(pres, item.name);
+        const isFlashing = flashId === item.id;
+        const flashCls = isFlashing
+          ? flashDir === "in"
+            ? "realtime-flash flash-in"
+            : flashDir === "out"
+            ? "realtime-flash flash-out"
+            : "realtime-flash"
+          : "";
+
         const cardClasses = [
           "product-card",
           out ? "is-out-of-stock" : low ? "is-low-stock" : "",
-          flashId === item.id ? "realtime-flash" : "",
+          flashCls,
         ]
           .filter(Boolean)
           .join(" ");
 
         const fin = computeFinancials({
-          purchaseMode: item.units_per_box > 1 ? "box" : "unit",
+          presentation: pres,
           unitsPerBox: item.units_per_box,
           boxCost: item.box_cost,
           unitPrice: item.unit_price,
@@ -620,12 +1091,18 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
           badges.push(`<span class="badge badge-warning">${escapeHtml(exp.label)}</span>`);
         }
 
+        const presSummary = formatPresentationSummary(item);
+        badges.push(`<span class="badge badge-pres">${escapeHtml(presSummary)}</span>`);
+
         const metaParts = [];
         if (item.barcode) {
           metaParts.push(`<span class="meta-chip mono-text">${escapeHtml(item.barcode)}</span>`);
         }
-        if (item.units_per_box > 1) {
-          metaParts.push(`<span class="meta-chip">Caja × ${item.units_per_box} u</span>`);
+        if (item.units_per_box > 1 && terms.packSingular) {
+          const packCap = terms.packSingular.charAt(0).toUpperCase() + terms.packSingular.slice(1);
+          metaParts.push(
+            `<span class="meta-chip meta-chip-strong">${packCap} ${formatMoney(item.box_cost)}</span>`
+          );
         }
         if (item.lot) {
           metaParts.push(`<span class="meta-chip">Lote ${escapeHtml(item.lot)}</span>`);
@@ -634,22 +1111,24 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
           metaParts.push(`<span class="meta-chip">Cad. ${escapeHtml(exp.label)}</span>`);
         }
 
+        const countUnitLabel = item.stock_units === 1 ? terms.singular : terms.plural;
+
         return `
           <article class="${cardClasses}" data-product-id="${escapeHtml(item.id)}">
             <div class="card-main-tap" data-action="open-detail" role="button" tabindex="0" aria-label="Abrir ficha de ${escapeHtml(item.name)}">
               <div class="card-top-row">
                 <h3 class="card-title">${escapeHtml(item.name)}</h3>
               </div>
-              ${badges.length ? `<div class="badge-row">${badges.join("")}</div>` : ""}
+              <div class="badge-row">${badges.join("")}</div>
               ${metaParts.length ? `<div class="card-meta-line">${metaParts.join("")}</div>` : ""}
             </div>
 
             <div class="card-footer-row">
               <div class="card-price-block">
-                <div class="card-price">${formatMoney(item.unit_price)} <span class="card-price-unit">/ u</span></div>
+                <div class="card-price">${formatMoney(item.unit_price)} <span class="card-price-unit">/ ${escapeHtml(terms.short)}</span></div>
                 <div class="card-margin-line">
-                  <span>Costo ${formatMoney(fin.unitCost)}</span>
-                  <span class="${marginClass}">· ${formatPercent(fin.marginPct)}</span>
+                  <span>Costo ${formatMoney(fin.unitCost)}/${escapeHtml(terms.short)}</span>
+                  <span class="${marginClass}">${formatPercent(fin.marginPct)}</span>
                 </div>
               </div>
 
@@ -659,13 +1138,13 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
                   class="stepper-btn stepper-minus"
                   data-action="step-stock"
                   data-delta="-1"
-                  aria-label="Descontar 1 unidad de ${escapeHtml(item.name)}"
+                  aria-label="Descontar 1 ${escapeHtml(terms.singular)} de ${escapeHtml(item.name)}"
                   ${item.stock_units <= 0 ? "disabled" : ""}
                 >−1</button>
 
                 <div class="stepper-readout" data-action="open-detail" title="Tocar para ver detalles">
-                  <span class="stepper-count">${item.stock_units}</span>
-                  <span class="stepper-sub">mín. ${item.min_stock_alert}</span>
+                  <span class="stepper-count${isFlashing ? " num-bounce" : ""}">${item.stock_units}</span>
+                  <span class="stepper-sub">${escapeHtml(countUnitLabel)} · mín. ${item.min_stock_alert}</span>
                 </div>
 
                 <button
@@ -673,7 +1152,7 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
                   class="stepper-btn stepper-plus"
                   data-action="step-stock"
                   data-delta="1"
-                  aria-label="Sumar 1 unidad a ${escapeHtml(item.name)}"
+                  aria-label="Sumar 1 ${escapeHtml(terms.singular)} a ${escapeHtml(item.name)}"
                 >+1</button>
               </div>
             </div>
@@ -686,8 +1165,140 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
   }
 
   /* ========================================================================
+     Historial de Movimientos en tiempo real
+     ======================================================================== */
+
+  function upsertMovementLocal(row, isRemote = false) {
+    if (!row || !row.id) return;
+    const exists = state.movements.some((m) => m.id === row.id);
+    if (exists) return;
+
+    state.movements.unshift(row);
+    state.movements.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    if (state.movements.length > 80) state.movements.length = 80;
+
+    if (isRemote && state.activeView !== "movements") {
+      state.unseenMovements += 1;
+      els.movementsNewDot.classList.remove("hidden");
+    }
+
+    updateFilterCounts();
+    if (state.activeView === "movements") {
+      renderMovements(row.id);
+    }
+  }
+
+  function renderMovements(flashId = null) {
+    updateFilterCounts();
+
+    if (!service.isConfigured()) {
+      els.movementsSetupCard.classList.add("hidden");
+      els.movementsEmptyState.classList.add("hidden");
+      els.movementsList.classList.add("hidden");
+      els.setupState.classList.remove("hidden");
+      return;
+    }
+
+    if (state.movementsTableMissing) {
+      els.movementsSetupCard.classList.remove("hidden");
+      els.movementsEmptyState.classList.add("hidden");
+      els.movementsList.classList.add("hidden");
+      return;
+    }
+
+    els.movementsSetupCard.classList.add("hidden");
+
+    const filtered = state.movements.filter((m) => {
+      if (state.movementsFilter === "entrada") return m.type === "entrada";
+      if (state.movementsFilter === "salida") return m.type === "salida";
+      if (state.movementsFilter === "cambios") return m.type === "alta" || m.type === "edicion";
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      els.movementsList.classList.add("hidden");
+      els.movementsEmptyState.classList.remove("hidden");
+      return;
+    }
+
+    els.movementsEmptyState.classList.add("hidden");
+    els.movementsList.classList.remove("hidden");
+
+    const typeMeta = {
+      entrada: { label: "Entrada", cls: "mov-entrada", symbol: "+" },
+      salida: { label: "Salida", cls: "mov-salida", symbol: "−" },
+      alta: { label: "Alta", cls: "mov-alta", symbol: "★" },
+      edicion: { label: "Edición", cls: "mov-edicion", symbol: "✎" },
+    };
+
+    const html = filtered
+      .map((m) => {
+        const meta = typeMeta[m.type] || typeMeta.edicion;
+        const flashCls = flashId === m.id ? " realtime-flash" : "";
+        const timeStr = formatRelativeTime(m.created_at);
+        return `
+          <article class="movement-card ${meta.cls}${flashCls}" data-movement-id="${escapeHtml(m.id)}">
+            <div class="mov-icon" aria-hidden="true">${meta.symbol}</div>
+            <div class="mov-content">
+              <div class="mov-top-line">
+                <strong class="mov-detail">${escapeHtml(m.detail)}</strong>
+                <span class="mov-badge">${meta.label}</span>
+              </div>
+              <div class="mov-bottom-line">
+                <span class="mov-product">${escapeHtml(m.product_name)}</span>
+                <span class="mov-sep">·</span>
+                <time class="mov-time" datetime="${escapeHtml(m.created_at)}">${escapeHtml(timeStr)}</time>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+
+    els.movementsList.innerHTML = html;
+  }
+
+  async function logMovementSafe({ inventory_id, product_name, type, delta_units, detail }) {
+    if (!service.isConfigured() || state.movementsTableMissing) return;
+    try {
+      const res = await service.recordMovement({
+        inventory_id,
+        product_name,
+        type,
+        delta_units,
+        detail,
+      });
+      if (res.missingTable) {
+        state.movementsTableMissing = true;
+        if (state.activeView === "movements") renderMovements();
+        return;
+      }
+      if (res.row) {
+        upsertMovementLocal(res.row, false);
+      }
+    } catch (_) {
+      // No bloquear la operación principal si falla la bitácora secundaria
+    }
+  }
+
+  /* ========================================================================
      Conexión y sincronización con Supabase
      ======================================================================== */
+
+  async function loadMovements() {
+    if (!service.isConfigured()) return;
+    try {
+      const res = await service.fetchMovements(60);
+      state.movementsTableMissing = Boolean(res.missingTable);
+      state.movements = res.rows || [];
+      updateFilterCounts();
+      if (state.activeView === "movements") {
+        renderMovements();
+      }
+    } catch (_) {
+      // Mantener el inventario funcionando incluso si movimientos falla
+    }
+  }
 
   async function connectAndSync() {
     if (!service.isConfigured()) {
@@ -703,21 +1314,43 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
 
     try {
       service.init(service.getConfig());
-      const rows = await service.fetchAll();
+      const [rows, movRes] = await Promise.all([
+        service.fetchAll(),
+        service.fetchMovements(60).catch(() => ({ missingTable: true, rows: [] })),
+      ]);
+
       state.items = sortItems(rows);
+      state.movementsTableMissing = Boolean(movRes.missingTable);
+      state.movements = movRes.rows || [];
       state.loading = false;
       state.error = null;
-      renderInventory();
 
-      service.subscribeRealtime(
-        (evt) => {
+      updateFilterCounts();
+      if (state.activeView === "movements") {
+        renderMovements();
+      } else {
+        renderInventory();
+      }
+
+      service.subscribeRealtime({
+        includeMovements: !state.movementsTableMissing,
+        onInventoryEvent: (evt) => {
           if (evt.eventType === "DELETE" && evt.oldRow && evt.oldRow.id) {
             removeItemLocal(evt.oldRow.id);
           } else if (evt.newRow) {
             upsertItemLocal(evt.newRow, true);
           }
         },
-        (status) => {
+        onMovementEvent: (evt) => {
+          if (evt.eventType === "INSERT" && evt.newRow) {
+            upsertMovementLocal(evt.newRow, true);
+          } else if (evt.eventType === "DELETE" && evt.oldRow && evt.oldRow.id) {
+            state.movements = state.movements.filter((m) => m.id !== evt.oldRow.id);
+            updateFilterCounts();
+            if (state.activeView === "movements") renderMovements();
+          }
+        },
+        onStatus: (status) => {
           if (status === "SUBSCRIBED") {
             setRealtimeBadge("live");
           } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
@@ -725,8 +1358,8 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
           } else if (status === "CLOSED") {
             setRealtimeBadge("offline");
           }
-        }
-      );
+        },
+      });
     } catch (err) {
       state.loading = false;
       state.error = err && err.message ? err.message : "Error de conexión con Supabase.";
@@ -739,13 +1372,25 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     if (!service.isConfigured()) return;
     els.btnRefresh.classList.add("spinning");
     try {
-      const rows = await service.fetchAll();
+      const [rows, movRes] = await Promise.all([
+        service.fetchAll(),
+        service.fetchMovements(60).catch(() => ({ missingTable: state.movementsTableMissing, rows: state.movements })),
+      ]);
       state.items = sortItems(rows);
+      state.movementsTableMissing = Boolean(movRes.missingTable);
+      state.movements = movRes.rows || [];
       state.error = null;
-      renderInventory();
+      updateFilterCounts();
+
+      if (state.activeView === "movements") {
+        renderMovements();
+      } else {
+        renderInventory();
+      }
+
       if (state.selectedProductId && !els.detailModal.classList.contains("hidden")) {
         const fresh = getItemById(state.selectedProductId);
-        if (fresh) renderProductDetail(fresh);
+        if (fresh) renderProductDetail(fresh, false);
       }
     } catch (err) {
       showToast(err.message || "No se pudo sincronizar con Supabase.", "error");
@@ -755,25 +1400,36 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
   }
 
   /**
-   * Ajusta stock de forma optimista y encola escrituras por producto para
-   * que toques rápidos (+1, +1, -1) nunca se pisen entre sí.
+   * Ajusta stock de forma optimista, dispara "¡Pum!" feedback (toast + vibración + rebote)
+   * y encola escrituras secuenciales por producto para evitar carreras.
    */
-  function adjustProductStock(productId, delta) {
+  function adjustProductStock(productId, delta, options = {}) {
     const item = getItemById(productId);
     if (!item || !Number.isFinite(delta) || delta === 0) return;
 
     const prevStock = item.stock_units;
     const nextStock = Math.max(0, prevStock + delta);
-    if (nextStock === prevStock) return;
+    const actualDelta = nextStock - prevStock;
+    if (actualDelta === 0) return;
 
-    // Feedback inmediato en UI
+    const copy = buildStockChangeCopy(item, actualDelta, nextStock, {
+      isPackStep: Boolean(options.isPackStep),
+    });
+
+    // Feedback inmediato en UI: ¡Pum! toast + vibración + rebote numérico
     item.stock_units = nextStock;
     item.updated_at = new Date().toISOString();
-    renderInventory(productId);
+    showPumToast(copy.toastMessage, actualDelta > 0 ? "in" : "out");
+
+    const flashDir = actualDelta > 0 ? "in" : "out";
+    if (state.activeView === "inventory") {
+      renderInventory(productId, flashDir);
+    }
     if (state.selectedProductId === productId && !els.detailModal.classList.contains("hidden")) {
-      renderProductDetail(item);
+      renderProductDetail(item, true);
     }
 
+    const snapshotName = item.name;
     const prevChain = state.stockQueues.get(productId) || Promise.resolve();
     const nextChain = prevChain
       .then(async () => {
@@ -783,14 +1439,21 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
         if (updated) {
           upsertItemLocal(updated, false);
         }
+        await logMovementSafe({
+          inventory_id: productId,
+          product_name: snapshotName,
+          type: copy.type,
+          delta_units: actualDelta,
+          detail: copy.detail,
+        });
       })
       .catch((err) => {
         const current = getItemById(productId);
         if (current) {
           current.stock_units = prevStock;
-          renderInventory();
+          if (state.activeView === "inventory") renderInventory();
           if (state.selectedProductId === productId && !els.detailModal.classList.contains("hidden")) {
-            renderProductDetail(current);
+            renderProductDetail(current, false);
           }
         }
         showToast(err.message || "Error al actualizar stock en Supabase.", "error");
@@ -865,7 +1528,6 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
       return;
     }
 
-    // Modo principal ("lookup"): buscar en Supabase
     try {
       let product = await service.findByBarcode(code);
       if (!product) {
@@ -882,7 +1544,6 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
         showToast(`Código nuevo (${code}). Completa los datos.`, "info");
       }
     } catch (err) {
-      // Si falla consulta directa, intentar en lista sincronizada; si no, avisar error
       const fallback = state.items.find((it) => it.barcode && it.barcode.trim() === code);
       if (fallback) {
         openDetailModal(fallback.id);
@@ -903,7 +1564,7 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     state.deleteConfirmArmed = false;
     els.btnDetailDelete.textContent = "Eliminar";
     els.detailCustomQty.value = "";
-    renderProductDetail(item);
+    renderProductDetail(item, false);
     els.detailModal.classList.remove("hidden");
     updateBodyModalLock();
   }
@@ -915,10 +1576,18 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     updateBodyModalLock();
   }
 
-  function renderProductDetail(item) {
+  function renderProductDetail(item, bounce = false) {
+    const pres = inferPresentation(item);
+    const terms = getUnitTerms(pres, item.name);
+
     els.detailProductName.textContent = item.name;
     els.detailStockCount.textContent = String(item.stock_units);
+    els.detailStockUnit.textContent = item.stock_units === 1 ? terms.singular : terms.plural;
     els.detailMinAlertLabel.textContent = `Mínimo: ${item.min_stock_alert}`;
+
+    if (bounce) {
+      triggerNumberBounce(els.detailStockCount);
+    }
 
     const low = isLowStock(item);
     const out = item.stock_units <= 0;
@@ -939,38 +1608,42 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     }
     els.detailBadges.innerHTML = badges.join("");
 
-    // Box breakdown and ±1 caja buttons
-    if (item.units_per_box > 1) {
-      els.detailStockBoxes.textContent = formatBoxBreakdown(item.stock_units, item.units_per_box);
+    // Breakdown & pack buttons (±1 caja / blíster / frasco)
+    if (item.units_per_box > 1 && terms.packSingular) {
+      els.detailStockBoxes.textContent = formatBoxBreakdown(item);
       els.detailStockBoxes.classList.remove("hidden");
 
       els.btnOutBox.classList.remove("hidden");
       els.btnOutBox.dataset.delta = String(-item.units_per_box);
-      els.btnOutBox.textContent = `−1 caja (−${item.units_per_box})`;
+      els.btnOutBox.dataset.packStep = "true";
+      els.btnOutBox.textContent = `−1 ${terms.packSingular} (−${item.units_per_box})`;
 
       els.btnInBox.classList.remove("hidden");
       els.btnInBox.dataset.delta = String(item.units_per_box);
-      els.btnInBox.textContent = `+1 caja (+${item.units_per_box})`;
+      els.btnInBox.dataset.packStep = "true";
+      els.btnInBox.textContent = `+1 ${terms.packSingular} (+${item.units_per_box})`;
     } else {
-      els.detailStockBoxes.classList.add("hidden");
+      els.detailStockBoxes.textContent = formatBoxBreakdown(item);
+      els.detailStockBoxes.classList.remove("hidden");
       els.btnOutBox.classList.add("hidden");
       els.btnInBox.classList.add("hidden");
     }
 
-    // Disable subtract buttons when stock is 0
     els.detailModal.querySelectorAll(".move-out").forEach((btn) => {
       btn.disabled = item.stock_units <= 0;
     });
     els.btnCustomOut.disabled = item.stock_units <= 0;
 
-    // Financials
+    // Financials with explicit unit wording
     const fin = computeFinancials({
-      purchaseMode: item.units_per_box > 1 ? "box" : "unit",
+      presentation: pres,
       unitsPerBox: item.units_per_box,
       boxCost: item.box_cost,
       unitPrice: item.unit_price,
     });
 
+    els.detailUnitPriceLabel.textContent = `Precio por ${terms.singular}`;
+    els.detailUnitCostLabel.textContent = `Costo por ${terms.singular}`;
     els.detailUnitPrice.textContent = formatMoney(item.unit_price);
     els.detailUnitCost.textContent = formatMoney(fin.unitCost);
     els.detailMargin.textContent = `${formatPercent(fin.marginPct)} (${formatSignedMoney(fin.profit)})`;
@@ -978,10 +1651,11 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
       fin.status === "green" ? "margin-pos" : fin.status === "red" ? "margin-neg" : "margin-zero"
     }`;
 
+    const presSummary = formatPresentationSummary(item);
     els.detailPackInfo.textContent =
-      item.units_per_box > 1
-        ? `Por caja (${item.units_per_box} u · ${formatMoney(item.box_cost)}/caja)`
-        : "Por pieza / unidad";
+      item.units_per_box > 1 && terms.packSingular
+        ? `${presSummary} · Costo ${terms.packSingular}: ${formatMoney(item.box_cost)}`
+        : `${presSummary} · Costo: ${formatMoney(item.box_cost)}`;
 
     els.detailBarcode.textContent = item.barcode || "Sin código";
 
@@ -1007,32 +1681,39 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
      Modal "Nuevo producto" / "Editar producto"
      ======================================================================== */
 
-  function setLotSectionExpanded(expanded) {
-    state.form.lotExpanded = Boolean(expanded);
-    els.btnToggleLotSection.setAttribute("aria-expanded", String(state.form.lotExpanded));
-    els.lotExpiryPanel.classList.toggle("hidden", !state.form.lotExpanded);
-  }
+  function setPresentation(presKey) {
+    const validKey = PRESENTATION_META[presKey] ? presKey : "piece";
+    state.form.presentation = validKey;
+    const meta = PRESENTATION_META[validKey];
 
-  function setPurchaseMode(mode) {
-    state.form.purchaseMode = mode === "box" ? "box" : "unit";
-    const isBox = state.form.purchaseMode === "box";
+    els.presentationBtns.forEach((btn) => {
+      const active = btn.dataset.presentation === validKey;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
 
-    els.modeUnitBtn.classList.toggle("active", !isBox);
-    els.modeUnitBtn.setAttribute("aria-checked", String(!isBox));
-    els.modeBoxBtn.classList.toggle("active", isBox);
-    els.modeBoxBtn.setAttribute("aria-checked", String(isBox));
+    els.unitsPerBoxGroup.classList.toggle("hidden", !meta.hasPackField);
+    if (meta.hasPackField) {
+      const reqMark = meta.packRequired ? ' <span class="req">*</span>' : "";
+      els.labelUnitsPerBox.innerHTML = `${escapeHtml(meta.packLabel)}${reqMark}`;
+      els.fieldUnitsPerBox.placeholder = meta.packPlaceholder;
+    }
 
-    els.unitsPerBoxGroup.classList.toggle("hidden", !isBox);
-    els.labelBoxCost.textContent = isBox
-      ? "Costo de la caja completa ($)"
-      : "Costo de compra ($)";
+    els.labelBoxCost.textContent = meta.costLabel;
+    els.labelUnitPrice.textContent = meta.priceLabel;
+    els.finLabelCost.textContent = meta.finCostLabel;
+    els.finLabelPrice.textContent = meta.finPriceLabel;
+    els.finLabelProfit.textContent = meta.finProfitLabel;
+
+    els.editStockUnitsBtn.textContent = meta.unitToggleLabel;
+    els.editStockPacksBtn.textContent = meta.packToggleLabel;
 
     const isEditing = Boolean(state.form.editingId);
-    if (isBox && isEditing) {
+    if (meta.hasPackField && isEditing) {
       els.editStockUnitToggle.classList.remove("hidden");
     } else {
       els.editStockUnitToggle.classList.add("hidden");
-      state.form.editStockInputMode = isBox ? "boxes" : "units";
+      state.form.editStockInputMode = meta.hasPackField ? "boxes" : "units";
     }
 
     syncStockFieldLabelAndConversion();
@@ -1048,37 +1729,57 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
   }
 
   function syncStockFieldLabelAndConversion() {
-    const isBox = state.form.purchaseMode === "box";
+    const pres = state.form.presentation;
+    const meta = PRESENTATION_META[pres] || PRESENTATION_META.piece;
+    const terms = getUnitTerms(pres, els.fieldName.value);
     const isEditing = Boolean(state.form.editingId);
     const unitsPerBox = parseInteger(els.fieldUnitsPerBox.value) || 0;
     const stockInputVal = parseInteger(els.fieldStock.value);
 
-    if (!isBox) {
-      els.labelStock.textContent = isEditing ? "Stock actual (unidades)" : "Stock inicial (unidades)";
+    els.labelMinAlert.textContent = `Alerta mínimo (${terms.short})`;
+
+    if (!meta.hasPackField) {
+      els.labelStock.textContent = isEditing
+        ? `Stock actual (${terms.plural})`
+        : `Stock inicial (${terms.plural})`;
       els.fieldStock.placeholder = "0";
       els.boxConversionBanner.classList.add("hidden");
       return;
     }
 
+    const packWord = terms.packPlural || "cajas";
     const capturingInBoxes = !isEditing || state.form.editStockInputMode === "boxes";
 
     if (capturingInBoxes) {
-      els.labelStock.textContent = isEditing ? "Stock actual (cajas)" : "Stock inicial (cajas)";
+      els.labelStock.textContent = isEditing
+        ? `Stock actual (${packWord})`
+        : `Stock inicial (${packWord})`;
       els.fieldStock.placeholder = "Ej. 3";
-      const boxes = stockInputVal || 0;
-      const totalUnits = unitsPerBox > 0 ? computeTotalUnitsFromBoxes(boxes, unitsPerBox) : 0;
+      const packs = stockInputVal || 0;
+      const effectiveUnits = pres === "dose_ml" && unitsPerBox <= 0 ? 1 : unitsPerBox;
+      const totalUnits = effectiveUnits > 0 ? computeTotalUnitsFromBoxes(packs, effectiveUnits) : 0;
+
       els.boxConversionBanner.classList.remove("hidden");
-      if (unitsPerBox > 0) {
-        els.boxConversionText.textContent = `Equivale a ${totalUnits} unidades totales`;
+      if (effectiveUnits > 0) {
+        els.boxConversionText.textContent = `Equivale a ${formatQuantity(
+          totalUnits,
+          terms.singular,
+          terms.plural
+        )} totales`;
       } else {
-        els.boxConversionText.textContent = "Ingresa «Unidades por caja» para calcular el total";
+        els.boxConversionText.textContent = `Indica cuántas ${terms.plural} trae para calcular el total`;
       }
     } else {
-      els.labelStock.textContent = "Stock actual (unidades)";
+      els.labelStock.textContent = `Stock actual (${terms.plural})`;
       els.fieldStock.placeholder = "0";
       if (unitsPerBox > 1 && stockInputVal !== null) {
         els.boxConversionBanner.classList.remove("hidden");
-        els.boxConversionText.textContent = formatBoxBreakdown(stockInputVal, unitsPerBox);
+        els.boxConversionText.textContent = formatBoxBreakdown(
+          stockInputVal,
+          unitsPerBox,
+          pres,
+          els.fieldName.value
+        );
       } else {
         els.boxConversionBanner.classList.add("hidden");
       }
@@ -1086,20 +1787,25 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
   }
 
   function updateFinancialSummaryUI() {
-    const purchaseMode = state.form.purchaseMode;
-    const unitsPerBox = purchaseMode === "box" ? parseInteger(els.fieldUnitsPerBox.value) || 0 : 1;
+    const pres = state.form.presentation;
+    const meta = PRESENTATION_META[pres] || PRESENTATION_META.piece;
+    const terms = getUnitTerms(pres, els.fieldName.value);
+    const unitsPerBox = meta.hasPackField ? parseInteger(els.fieldUnitsPerBox.value) || 0 : 1;
     const boxCost = parseDecimal(els.fieldBoxCost.value);
     const unitPrice = parseDecimal(els.fieldUnitPrice.value);
 
-    if (purchaseMode === "box" && boxCost !== null && unitsPerBox > 0) {
-      els.unitCostHint.textContent = `Costo unitario: ${formatMoney(boxCost / unitsPerBox)}`;
+    const divisorActive =
+      (pres === "box_tablets" || pres === "blister" || pres === "dose_ml") && unitsPerBox > 1;
+
+    if (divisorActive && boxCost !== null) {
+      els.unitCostHint.textContent = `Costo por ${terms.singular}: ${formatMoney(boxCost / unitsPerBox)}`;
       els.unitCostHint.classList.remove("hidden");
     } else {
       els.unitCostHint.classList.add("hidden");
     }
 
     const fin = computeFinancials({
-      purchaseMode,
+      presentation: pres,
       unitsPerBox,
       boxCost,
       unitPrice,
@@ -1114,7 +1820,6 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     els.finUnitPrice.textContent = formatMoney(fin.unitPrice);
     els.finProfit.textContent = formatSignedMoney(fin.profit);
 
-    // Resaltar chip de margen si coincide con el precio actual
     els.marginChips.forEach((chip) => {
       const pct = Number(chip.dataset.margin);
       const suggested = computeSuggestedPrice(fin.unitCost, pct);
@@ -1137,26 +1842,24 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     els.btnSaveProduct.disabled = false;
 
     if (editItem) {
+      const pres = inferPresentation(editItem);
       state.form.editingId = editItem.id;
       els.productModalTitle.textContent = "Editar producto";
       els.btnSaveProduct.textContent = "Guardar cambios";
       els.fieldId.value = editItem.id;
       els.fieldName.value = editItem.name || "";
       els.fieldBarcode.value = editItem.barcode || "";
-
-      const isBox = editItem.units_per_box > 1;
-      els.fieldUnitsPerBox.value = isBox ? String(editItem.units_per_box) : "";
-      els.fieldBoxCost.value = editItem.box_cost ? String(editItem.box_cost) : "";
-      els.fieldUnitPrice.value = editItem.unit_price ? String(editItem.unit_price) : "";
+      els.fieldUnitsPerBox.value = editItem.units_per_box > 1 ? String(editItem.units_per_box) : "";
+      els.fieldBoxCost.value = formatEditableNumber(editItem.box_cost);
+      els.fieldUnitPrice.value = formatEditableNumber(editItem.unit_price);
       els.fieldStock.value = String(editItem.stock_units);
       els.fieldMinAlert.value = String(editItem.min_stock_alert);
       els.fieldLot.value = editItem.lot || "";
       els.fieldExpiration.value = editItem.expiration_date || "";
 
       state.form.editStockInputMode = "units";
-      setPurchaseMode(isBox ? "box" : "unit");
+      setPresentation(pres);
       setEditStockInputMode("units");
-      setLotSectionExpanded(Boolean(editItem.lot || editItem.expiration_date));
     } else {
       state.form.editingId = null;
       els.productModalTitle.textContent = "Nuevo producto";
@@ -1164,7 +1867,7 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
       els.fieldId.value = "";
       els.fieldName.value = "";
       els.fieldBarcode.value = prefillBarcode || "";
-      // Todos los numéricos inician vacíos (sin "0" fijo que estorbe)
+      // Todos los campos numéricos vacíos (sin "0" fijo que estorbe)
       els.fieldUnitsPerBox.value = "";
       els.fieldBoxCost.value = "";
       els.fieldUnitPrice.value = "";
@@ -1173,8 +1876,7 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
       els.fieldLot.value = "";
       els.fieldExpiration.value = "";
 
-      setPurchaseMode("unit");
-      setLotSectionExpanded(false);
+      setPresentation("piece");
     }
 
     els.productModal.classList.remove("hidden");
@@ -1205,12 +1907,19 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
       return;
     }
 
-    const isBox = state.form.purchaseMode === "box";
-    const unitsPerBox = isBox ? parseInteger(els.fieldUnitsPerBox.value) : 1;
-    if (isBox && (!unitsPerBox || unitsPerBox < 2)) {
-      showFormError("En modo «Por caja / paquete», indica al menos 2 unidades por caja.");
-      els.fieldUnitsPerBox.focus();
-      return;
+    const pres = state.form.presentation;
+    const meta = PRESENTATION_META[pres] || PRESENTATION_META.piece;
+    const terms = getUnitTerms(pres, name);
+    let unitsPerBox = 1;
+
+    if (meta.hasPackField) {
+      const parsedPack = parseInteger(els.fieldUnitsPerBox.value);
+      if (meta.packRequired && (!parsedPack || parsedPack < 2)) {
+        showFormError(`Indica al menos 2 ${terms.plural} por ${terms.packSingular || "paquete"}.`);
+        els.fieldUnitsPerBox.focus();
+        return;
+      }
+      unitsPerBox = parsedPack && parsedPack >= 1 ? parsedPack : 1;
     }
 
     const boxCost = parseDecimal(els.fieldBoxCost.value) || 0;
@@ -1219,7 +1928,8 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     const rawStock = parseInteger(els.fieldStock.value) || 0;
 
     const isEditing = Boolean(state.form.editingId);
-    const capturingInBoxes = isBox && (!isEditing || state.form.editStockInputMode === "boxes");
+    const prevItem = isEditing ? getItemById(state.form.editingId) : null;
+    const capturingInBoxes = meta.hasPackField && (!isEditing || state.form.editStockInputMode === "boxes");
     const stockUnits = capturingInBoxes
       ? computeTotalUnitsFromBoxes(rawStock, unitsPerBox)
       : rawStock;
@@ -1227,7 +1937,8 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     const payload = {
       name,
       barcode: els.fieldBarcode.value.trim() || null,
-      units_per_box: isBox ? unitsPerBox : 1,
+      presentation: pres,
+      units_per_box: unitsPerBox,
       min_stock_alert: minAlert,
       box_cost: boxCost,
       unit_price: unitPrice,
@@ -1244,13 +1955,37 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
       let saved;
       if (isEditing) {
         saved = await service.updateProduct(state.form.editingId, payload);
-        showToast("Producto actualizado en tiempo real.", "success");
+        const delta = prevItem ? saved.stock_units - prevItem.stock_units : 0;
+        showPumToast(`Producto actualizado: ${saved.name}`, delta < 0 ? "out" : "in");
+        upsertItemLocal(saved, delta < 0 ? "out" : "in");
+        closeProductModal();
+
+        const editDetail =
+          delta !== 0
+            ? `Edición (${delta > 0 ? "+" : "−"}${formatQuantity(Math.abs(delta), terms.singular, terms.plural)} · Total ${saved.stock_units})`
+            : `Edición · ${formatPresentationSummary(saved)}`;
+        await logMovementSafe({
+          inventory_id: saved.id,
+          product_name: saved.name,
+          type: "edicion",
+          delta_units: delta,
+          detail: editDetail,
+        });
       } else {
         saved = await service.createProduct(payload);
-        showToast("Producto registrado en Supabase.", "success");
+        const qtyLabel = formatQuantity(saved.stock_units, terms.singular, terms.plural);
+        showPumToast(`¡Listo! Alta de ${saved.name} (${qtyLabel})`, "alta");
+        upsertItemLocal(saved, "in");
+        closeProductModal();
+
+        await logMovementSafe({
+          inventory_id: saved.id,
+          product_name: saved.name,
+          type: "alta",
+          delta_units: saved.stock_units,
+          detail: `Alta inicial · ${qtyLabel}`,
+        });
       }
-      upsertItemLocal(saved, true);
-      closeProductModal();
     } catch (err) {
       showFormError(err && err.message ? err.message : "No se pudo guardar el producto.");
     } finally {
@@ -1296,20 +2031,48 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     }
   }
 
+  async function copySqlToClipboard() {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(SCHEMA_SQL_SNIPPET);
+        showToast("Script SQL copiado al portapapeles.", "success");
+      } else {
+        showToast("Consulta el archivo supabase_schema.sql del proyecto.", "info");
+      }
+    } catch (_) {
+      showToast("Consulta el archivo supabase_schema.sql del proyecto.", "info");
+    }
+  }
+
   /* ========================================================================
      Event Listeners
      ======================================================================== */
 
   function bindEvents() {
-    // Header & toolbar
+    // Header & view switcher
     els.btnOpenSettings.addEventListener("click", openSettingsModal);
     els.realtimeStatusBtn.addEventListener("click", () => {
-      if (!service.isConfigured()) {
-        openSettingsModal();
-      } else {
-        refreshInventoryQuietly();
-      }
+      if (!service.isConfigured()) openSettingsModal();
+      else refreshInventoryQuietly();
     });
+
+    els.tabInventory.addEventListener("click", () => setActiveView("inventory"));
+    els.tabMovements.addEventListener("click", () => setActiveView("movements"));
+
+    els.movFilterChips.forEach((chip) => {
+      chip.addEventListener("click", () => {
+        state.movementsFilter = chip.dataset.movFilter || "all";
+        els.movFilterChips.forEach((c) => {
+          const active = c === chip;
+          c.classList.toggle("active", active);
+          c.setAttribute("aria-selected", String(active));
+        });
+        renderMovements();
+      });
+    });
+
+    els.btnCopyMovementsSql.addEventListener("click", copySqlToClipboard);
+    els.btnRetryMovements.addEventListener("click", connectAndSync);
 
     els.searchInput.addEventListener("input", () => {
       state.search = els.searchInput.value;
@@ -1359,7 +2122,7 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
       if (stepBtn) {
         e.stopPropagation();
         const delta = parseInt(stepBtn.dataset.delta, 10);
-        adjustProductStock(productId, delta);
+        adjustProductStock(productId, delta, { isPackStep: false });
         return;
       }
       if (e.target.closest("[data-action='open-detail']")) {
@@ -1404,7 +2167,8 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
       btn.addEventListener("click", () => {
         if (!state.selectedProductId) return;
         const delta = parseInt(btn.dataset.delta, 10);
-        adjustProductStock(state.selectedProductId, delta);
+        const isPackStep = btn.dataset.packStep === "true";
+        adjustProductStock(state.selectedProductId, delta, { isPackStep });
       });
     });
 
@@ -1421,7 +2185,7 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
         els.detailCustomQty.focus();
         return;
       }
-      adjustProductStock(state.selectedProductId, sign * qty);
+      adjustProductStock(state.selectedProductId, sign * qty, { isPackStep: false });
       els.detailCustomQty.value = "";
     };
     els.btnCustomOut.addEventListener("click", () => handleCustomMove(-1));
@@ -1442,12 +2206,22 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
         els.btnDetailDelete.textContent = "¿Confirmar eliminar?";
         return;
       }
+      const deletedItem = getItemById(id);
       els.btnDetailDelete.disabled = true;
       try {
         await service.deleteProduct(id);
         closeDetailModal();
         removeItemLocal(id);
         showToast("Producto eliminado.", "info");
+        if (deletedItem) {
+          await logMovementSafe({
+            inventory_id: null,
+            product_name: deletedItem.name,
+            type: "edicion",
+            delta_units: -deletedItem.stock_units,
+            detail: "Producto eliminado",
+          });
+        }
       } catch (err) {
         showToast(err.message || "No se pudo eliminar el producto.", "error");
       } finally {
@@ -1468,16 +2242,23 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     // Inline camera button inside form
     els.btnScanBarcodeField.addEventListener("click", () => openScannerModal("form"));
 
-    // Purchase mode selector
-    els.modeUnitBtn.addEventListener("click", () => setPurchaseMode("unit"));
-    els.modeBoxBtn.addEventListener("click", () => setPurchaseMode("box"));
+    // Veterinary presentation selector (4 options)
+    els.presentationBtns.forEach((btn) => {
+      btn.addEventListener("click", () => setPresentation(btn.dataset.presentation));
+    });
+
+    // Re-sync unit terms (e.g. "shampoo" -> "frasco" or "jarabe ml" -> "ml") while typing name
+    els.fieldName.addEventListener("input", () => {
+      syncStockFieldLabelAndConversion();
+      updateFinancialSummaryUI();
+    });
 
     // Edit stock mode mini toggle
     els.editStockToggleBtns.forEach((btn) => {
       btn.addEventListener("click", () => setEditStockInputMode(btn.dataset.stockMode));
     });
 
-    // Numeric input sanitization & select-on-focus (NO sticky zero!)
+    // Numeric input sanitization (NEVER turns "120" into "1.20"!)
     const decimalFields = [els.fieldBoxCost, els.fieldUnitPrice];
     const integerFields = [els.fieldUnitsPerBox, els.fieldStock, els.fieldMinAlert];
 
@@ -1504,16 +2285,18 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
     els.marginChips.forEach((chip) => {
       chip.addEventListener("click", () => {
         const pct = Number(chip.dataset.margin);
-        const purchaseMode = state.form.purchaseMode;
-        const unitsPerBox = purchaseMode === "box" ? parseInteger(els.fieldUnitsPerBox.value) || 0 : 1;
+        const pres = state.form.presentation;
+        const meta = PRESENTATION_META[pres] || PRESENTATION_META.piece;
+        const unitsPerBox = meta.hasPackField ? parseInteger(els.fieldUnitsPerBox.value) || 0 : 1;
         const boxCost = parseDecimal(els.fieldBoxCost.value) || 0;
 
-        if (purchaseMode === "box" && unitsPerBox < 1) {
-          showToast("Indica primero «Unidades por caja».", "warning");
+        if (meta.packRequired && unitsPerBox < 1) {
+          showToast("Indica primero la cantidad por presentación.", "warning");
           els.fieldUnitsPerBox.focus();
           return;
         }
-        const unitCost = purchaseMode === "box" ? boxCost / unitsPerBox : boxCost;
+        const divisor = meta.hasPackField && unitsPerBox > 1 ? unitsPerBox : 1;
+        const unitCost = boxCost / divisor;
         if (unitCost <= 0) {
           showToast("Ingresa primero el costo de compra.", "warning");
           els.fieldBoxCost.focus();
@@ -1522,24 +2305,10 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
 
         const suggested = computeSuggestedPrice(unitCost, pct);
         if (suggested !== null) {
-          els.fieldUnitPrice.value = suggested.toFixed(2);
+          els.fieldUnitPrice.value = formatEditableNumber(suggested);
           updateFinancialSummaryUI();
         }
       });
-    });
-
-    // Collapsible Lote y Caducidad
-    els.btnToggleLotSection.addEventListener("click", () => {
-      const next = !state.form.lotExpanded;
-      setLotSectionExpanded(next);
-      if (next) {
-        const scrollBox = els.lotExpiryPanel.closest(".modal-body");
-        if (scrollBox) {
-          setTimeout(() => {
-            scrollBox.scrollTo({ top: scrollBox.scrollHeight, behavior: "smooth" });
-          }, 40);
-        }
-      }
     });
 
     // Settings modal
@@ -1553,44 +2322,30 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
       service.disconnect();
       service.init();
       state.items = [];
+      state.movements = [];
+      state.movementsTableMissing = false;
       closeSettingsModal();
       setRealtimeBadge(service.isConfigured() ? "connecting" : "unconfigured");
       if (service.isConfigured()) {
         connectAndSync();
       } else {
-        renderInventory();
+        setActiveView("inventory");
       }
       showToast("Credenciales locales limpiadas.", "info");
     });
 
-    els.btnCopySql.addEventListener("click", async () => {
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(SCHEMA_SQL_SNIPPET);
-          showToast("Script SQL copiado al portapapeles.", "success");
-        } else {
-          showToast("Consulta el archivo supabase_schema.sql del proyecto.", "info");
-        }
-      } catch (_) {
-        showToast("Consulta el archivo supabase_schema.sql del proyecto.", "info");
-      }
-    });
+    els.btnCopySql.addEventListener("click", copySqlToClipboard);
 
-    // Escape key closes topmost modal
+    // Escape closes topmost modal
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
-      if (!els.scannerModal.classList.contains("hidden")) {
-        closeScannerModal();
-      } else if (!els.settingsModal.classList.contains("hidden")) {
-        closeSettingsModal();
-      } else if (!els.productModal.classList.contains("hidden")) {
-        closeProductModal();
-      } else if (!els.detailModal.classList.contains("hidden")) {
-        closeDetailModal();
-      }
+      if (!els.scannerModal.classList.contains("hidden")) closeScannerModal();
+      else if (!els.settingsModal.classList.contains("hidden")) closeSettingsModal();
+      else if (!els.productModal.classList.contains("hidden")) closeProductModal();
+      else if (!els.detailModal.classList.contains("hidden")) closeDetailModal();
     });
 
-    // Mobile wake-up sync (when staff unlock their phone and return to the tab)
+    // Mobile wake-up sync
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && service.isConfigured()) {
         refreshInventoryQuietly();
@@ -1602,6 +2357,13 @@ create policy "Amalah full access" on public.inventory for all to anon, authenti
         connectAndSync();
       }
     });
+
+    // Refresh relative time labels ("hace un momento" -> "hace 1 min") every 30s
+    setInterval(() => {
+      if (state.activeView === "movements" && state.movements.length > 0) {
+        renderMovements();
+      }
+    }, 30000);
   }
 
   /* ========================================================================

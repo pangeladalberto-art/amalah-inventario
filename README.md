@@ -1,73 +1,64 @@
 # Clínica Veterinaria Amalah — Control de Inventario en Tiempo Real
 
-Aplicación web independiente, **mobile-first** y lista para publicarse en HTTPS (sin pasos de compilación), conectada directamente a **Supabase Realtime** para que varios celulares de la clínica trabajen en paralelo sobre el mismo inventario.
+Aplicación web independiente, **mobile-first**, con estética retro-clínica (bordes oscuros definidos, sombras sólidas tipo sticker y tipografía de alto contraste), conectada directamente a **Supabase Realtime** para que varios celulares de la clínica trabajen en paralelo sobre el mismo inventario.
 
 ## Funcionalidades principales
 
-1. **Sincronización en tiempo real con Supabase (`postgres_changes`)**
-   - Conecta directamente a la tabla `public.inventory` (nunca guarda el inventario en `localStorage`).
-   - Cualquier alta, edición, eliminación o ajuste de stock (`+1`, `-1`, entradas o salidas) en un celular aparece al instante en todos los demás dispositivos sin recargar.
+1. **Sincronización en tiempo real con Supabase (`inventory` + `inventory_movements`)**
+   - Lectura y escritura directas en las tablas `public.inventory` y `public.inventory_movements` (nunca guarda el inventario en `localStorage`).
+   - Pestaña visible **`Movimientos`** con filtros (`Todos`, `Entradas`, `Salidas`, `Altas y ediciones`), indicador de nuevos movimientos cuando llegan desde otro celular y tiempo relativo en vivo (`hace un momento`, `hace 5 min`, etc.).
    - Alertas visuales automáticas cuando `stock_units <= min_stock_alert` (**Stock bajo** / **Agotado**) y alertas de caducidad próxima o vencida.
-   - Cola secuencial por producto para que toques rápidos en `+1` / `-1` no se pisen entre sí.
+   - Si todavía no ejecutas la migración de `inventory_movements` o la columna `presentation`, la app sigue operando sin romperse y muestra una tarjeta con el SQL listo para copiar.
 
 2. **Escáner de códigos de barras y QR con cámara trasera (`html5-qrcode`)**
-   - Soporta **EAN-13, EAN-8, UPC-A, Code 128 y QR** usando la cámara trasera (`facingMode: "environment"`), con control de linterna cuando el dispositivo lo soporta y captura manual / lector USB como respaldo.
-   - Botón principal **Escanear** siempre al alcance del pulgar:
-     - Si el código **ya existe** en Supabase: abre directamente la **Ficha del producto** con botones rápidos de entrada (`+1`, `+5`, `+1 caja`) y salida (`−1`, `−5`, `−1 caja`).
-     - Si el código **no existe**: abre el modal **Nuevo producto** con el campo **Código de barras** ya llenado.
-   - Botón de cámara junto al campo **Código de barras** dentro del formulario para escanear al crear o editar.
+   - Soporta **EAN-13, EAN-8, UPC-A, Code 128 y QR** usando la cámara trasera (`facingMode: "environment"`), linterna y captura manual / lector USB como respaldo.
+   - Botón principal **Escanear**:
+     - Si el código **ya existe** en Supabase: abre la **Ficha del producto** con botones rápidos de entrada y salida (`±1`, `±5`, `±1 caja/blíster/frasco`).
+     - Si el código **no existe**: abre **Nuevo producto** con el código de barras ya llenado.
+   - Botón de cámara junto al campo **Código de barras** dentro del formulario.
 
-3. **Modal «Nuevo producto» pensado para móvil**
-   - Campos numéricos vacíos por defecto (sin `0` fijo estorboso), `placeholder="0.00"`, selección automática al enfocar, `inputmode="decimal"` en precios/costos e `inputmode="numeric"` en cantidades.
-   - Selector de compra **`¿Cómo compras este producto?`**:
-     - **Por pieza / unidad**: oculta *Unidades por caja* (guarda `1`) y muestra *Costo de compra ($)*.
-     - **Por caja / paquete**: muestra *Unidades por caja*, *Costo de la caja completa ($)*, costo unitario calculado y conversión en vivo **`Equivale a X unidades totales`**.
-   - **Resumen financiero con semáforo** (rojo si el margen es negativo, gris si es `0%`, verde si es positivo) + chips rápidos de margen sugerido **`+30%`**, **`+50%`** y **`+100%`**.
-   - Sección plegable opcional **Lote y caducidad** para mantener el formulario corto.
+3. **Presentaciones veterinarias intuitivas**
+   - Selector de 4 presentaciones claras:
+     - **Pieza / Frasco / Shampoo** (ej. 1 botella, 1 collar, 1 shampoo).
+     - **Caja con tabletas / cápsulas** (pregunta *¿Cuántas tabletas trae la caja?*).
+     - **Blíster / Sobre** (pregunta *¿Cuántas piezas trae el blíster?*).
+     - **Dosis / Frasco ml** (vacunas o jarabes por dosis o ml).
+   - Muestra y registra la unidad real en tarjetas, ficha y movimientos (ej. `Caja con 30 tabletas`, `2 frascos`, `Quedan 90 tabletas`).
+
+4. **Formato inteligente de precios y costos**
+   - Enteros sin `.00` innecesario (`120` → **`$120`**).
+   - Decimales respetados (`120.5` / `12.50` → **`$120.50`** / **`$12.50`**).
+   - Escribir `120` en campos numéricos siempre permanece `120` (nunca se convierte en `1.20`), dejando claro cuándo se captura el **costo de la caja/blíster/frasco completo** vs el **costo por tableta/unidad**.
+
+5. **Lote y Caducidad visibles + Feedback «¡Pum!»**
+   - Campos **Lote (opcional)** y **Fecha de caducidad** siempre visibles lado a lado justo antes de **Guardar producto**.
+   - Cada entrada, salida o alta dispara un banner/toast animado estilo sticker (`ENTRADA`, `SALIDA`, `ALTA`), vibración corta (`navigator.vibrate(40)` si el dispositivo la soporta) y un rebote/flash numérico en la tarjeta del producto.
 
 ## Estructura del proyecto
 
 ```text
 amalah-inventario/
-├── index.html             # Interfaz mobile-first y modales
-├── styles.css             # Sistema de diseño Vanilla CSS responsivo
-├── config.js              # Credenciales de Supabase (SUPABASE_URL y SUPABASE_ANON_KEY)
-├── supabase-service.js    # Cliente Supabase CRUD + suscripción Realtime
+├── index.html             # Interfaz mobile-first (Inventario + Movimientos + Modales)
+├── styles.css             # Sistema de diseño retro-clínico Vanilla CSS
+├── config.js              # Credenciales de Supabase (inventory + inventory_movements)
+├── supabase-service.js    # Cliente Supabase CRUD + Realtime dual-tabla
 ├── scanner.js             # Escáner de cámara trasera (html5-qrcode)
-├── app.js                 # Lógica principal, semáforo financiero y UX táctil
-├── supabase_schema.sql    # Script SQL listo para Supabase SQL Editor
+├── app.js                 # Lógica principal, presentaciones, precios y feedback ¡Pum!
+├── supabase_schema.sql    # Script SQL idempotente (migración + movimientos + Realtime)
 ├── manifest.json          # Manifiesto PWA (instalar en pantalla de inicio)
 ├── assets/icon.svg        # Ícono de Clínica Veterinaria Amalah
 └── vendor/
-    ├── supabase.min.js    # @supabase/supabase-js v2.49.4 (local)
+    ├── supabase.min.js     # @supabase/supabase-js v2.49.4 (local)
     └── html5-qrcode.min.js # html5-qrcode v2.3.8 (local)
 ```
 
-## Puesta en marcha (3 pasos)
+## Migración en Supabase (actualización)
 
-### Paso 1: Crear la tabla y activar Realtime en Supabase
-1. Abre tu proyecto en [Supabase Dashboard](https://supabase.com/dashboard).
-2. Ve a **SQL Editor → New Query**.
-3. Copia y ejecuta todo el contenido de [`supabase_schema.sql`](./supabase_schema.sql).
-   - Esto crea la tabla `public.inventory` con las 11 columnas requeridas (`id`, `name`, `barcode`, `units_per_box`, `min_stock_alert`, `box_cost`, `unit_price`, `stock_units`, `lot`, `expiration_date`, `updated_at`), índices, trigger de `updated_at`, publicación en `supabase_realtime` y políticas RLS.
+Ejecuta [`supabase_schema.sql`](./supabase_schema.sql) en **Supabase Dashboard → SQL Editor → New Query → Run**.  
+Es **idempotente** (seguro aunque ya tengas productos en `inventory`):
+- Agrega la columna `presentation` a `public.inventory` (asignando `box_tablets` a productos con `units_per_box > 1` y `piece` al resto).
+- Crea la tabla `public.inventory_movements` con índices, políticas RLS y publicación en `supabase_realtime`.
 
-### Paso 2: Configurar tus credenciales de Supabase
-Tienes dos opciones (ambas leen y escriben el inventario directo en Supabase):
+## Despliegue en Vercel
 
-- **Opción A (recomendada para todos los celulares de la clínica):** abre [`config.js`](./config.js) y reemplaza:
-  ```js
-  window.AMALAH_CONFIG = {
-    SUPABASE_URL: "https://tu-proyecto.supabase.co",
-    SUPABASE_ANON_KEY: "tu-anon-key-publica",
-    TABLE_NAME: "inventory",
-  };
-  ```
-- **Opción B (desde la app):** abre la app, toca **Ingresar credenciales de Supabase** (o el ícono de engrane arriba a la derecha) y pega tu Project URL y Anon Key.
-
-### Paso 3: Publicar en HTTPS para usar la cámara en celulares
-Los navegadores móviles requieren **HTTPS** para abrir la cámara trasera. Al ser una app estática independiente (sin build ni servidor backend), puedes subir la carpeta `amalah-inventario/` directamente a cualquier hosting HTTPS gratuito:
-
-- **Netlify Drop:** arrastra la carpeta `amalah-inventario/` en [app.netlify.com/drop](https://app.netlify.com/drop).
-- **Cloudflare Pages / Vercel / GitHub Pages:** publica el directorio como sitio estático.
-
-Una vez publicada, abre la URL HTTPS en el celular y usa **«Agregar a pantalla de inicio»** para utilizarla como app instalada.
+El repositorio `pangeladalberto-art/amalah-inventario` está listo para desplegarse como sitio estático (`Framework Preset: Other`, sin build command) en HTTPS para usar la cámara trasera y Supabase Realtime en varios celulares.

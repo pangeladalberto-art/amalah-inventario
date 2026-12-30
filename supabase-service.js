@@ -3,7 +3,8 @@
  *
  * REGLA FUNDAMENTAL:
  * El inventario NUNCA se guarda ni se lee desde localStorage como fuente de datos.
- * Toda lectura y escritura va directamente a la tabla "inventory" en Supabase.
+ * Toda lectura y escritura va directamente a las tablas "inventory" e
+ * "inventory_movements" en Supabase.
  * (Solo se permite guardar opcionalmente las credenciales de conexión si el usuario
  * las ingresa en la pantalla de configuración en lugar de editar config.js.)
  */
@@ -11,6 +12,7 @@
   "use strict";
 
   const CONNECTION_STORAGE_KEY = "amalah_supabase_connection_v1";
+  const VALID_PRESENTATIONS = ["piece", "box_tablets", "blister", "dose_ml"];
 
   function isPlaceholder(val) {
     if (typeof val !== "string") return true;
@@ -29,6 +31,29 @@
     } catch (_) {
       return false;
     }
+  }
+
+  function isMissingTableError(error) {
+    if (!error) return false;
+    const code = String(error.code || "");
+    const msg = String(error.message || "");
+    return (
+      code === "PGRST205" ||
+      code === "42P01" ||
+      /Could not find the table|does not exist/i.test(msg)
+    );
+  }
+
+  function isMissingColumnError(error, colName) {
+    if (!error) return false;
+    const code = String(error.code || "");
+    const msg = String(error.message || "");
+    if (code !== "PGRST204" && code !== "42703" && !/schema cache|column/i.test(msg)) {
+      return false;
+    }
+    if (!colName) return true;
+    const re = new RegExp(colName, "i");
+    return re.test(msg);
   }
 
   function loadStoredConnection() {
@@ -81,6 +106,7 @@
   function resolveConfig() {
     const fileCfg = global.AMALAH_CONFIG || {};
     const tableName = fileCfg.TABLE_NAME || "inventory";
+    const movementsTableName = fileCfg.MOVEMENTS_TABLE_NAME || "inventory_movements";
 
     if (isValidHttpUrl(fileCfg.SUPABASE_URL) && !isPlaceholder(fileCfg.SUPABASE_ANON_KEY)) {
       return {
@@ -88,6 +114,7 @@
         url: fileCfg.SUPABASE_URL.trim().replace(/\/+$/, ""),
         anonKey: fileCfg.SUPABASE_ANON_KEY.trim(),
         tableName,
+        movementsTableName,
         source: "config.js",
       };
     }
@@ -99,6 +126,7 @@
         url: stored.url,
         anonKey: stored.anonKey,
         tableName,
+        movementsTableName,
         source: "ui",
       };
     }
@@ -108,6 +136,7 @@
       url: "",
       anonKey: "",
       tableName,
+      movementsTableName,
       source: "none",
     };
   }
@@ -119,11 +148,18 @@
     const stockUnits = Math.max(0, parseInt(row.stock_units, 10) || 0);
     const boxCost = Number.isFinite(Number(row.box_cost)) ? Number(row.box_cost) : 0;
     const unitPrice = Number.isFinite(Number(row.unit_price)) ? Number(row.unit_price) : 0;
+    const rawPresentation = typeof row.presentation === "string" ? row.presentation.trim() : "";
+    const presentation = VALID_PRESENTATIONS.includes(rawPresentation)
+      ? rawPresentation
+      : unitsPerBox > 1
+      ? "box_tablets"
+      : "piece";
 
     return {
       id: row.id,
       name: String(row.name || "").trim(),
       barcode: row.barcode ? String(row.barcode).trim() : null,
+      presentation,
       units_per_box: unitsPerBox,
       min_stock_alert: minStockAlert,
       box_cost: boxCost,
@@ -135,10 +171,26 @@
     };
   }
 
+  function normalizeMovementRow(row) {
+    if (!row || typeof row !== "object") return null;
+    const rawType = String(row.type || "edicion").trim();
+    const validTypes = ["entrada", "salida", "alta", "edicion"];
+    return {
+      id: row.id,
+      inventory_id: row.inventory_id || null,
+      product_name: String(row.product_name || "").trim(),
+      type: validTypes.includes(rawType) ? rawType : "edicion",
+      delta_units: parseInt(row.delta_units, 10) || 0,
+      detail: String(row.detail || "").trim(),
+      created_at: row.created_at || new Date().toISOString(),
+    };
+  }
+
   class InventoryService {
     constructor() {
       this.client = null;
       this.channel = null;
+      this.supportsPresentation = true;
       this.config = resolveConfig();
     }
 
@@ -152,12 +204,18 @@
 
     init(overrideConfig) {
       this.disconnect();
+      this.supportsPresentation = true;
+      const fileCfg = global.AMALAH_CONFIG || {};
+      const tableName = fileCfg.TABLE_NAME || "inventory";
+      const movementsTableName = fileCfg.MOVEMENTS_TABLE_NAME || "inventory_movements";
+
       if (overrideConfig) {
         this.config = {
           configured: true,
           url: overrideConfig.url.trim().replace(/\/+$/, ""),
           anonKey: overrideConfig.anonKey.trim(),
-          tableName: (global.AMALAH_CONFIG && global.AMALAH_CONFIG.TABLE_NAME) || "inventory",
+          tableName,
+          movementsTableName,
           source: overrideConfig.source || "ui",
         };
       } else {
@@ -210,9 +268,7 @@
       const client = this._ensureClient();
       const { data, error } = await client
         .from(this.config.tableName)
-        .select(
-          "id, name, barcode, units_per_box, min_stock_alert, box_cost, unit_price, stock_units, lot, expiration_date, updated_at"
-        )
+        .select("*")
         .order("name", { ascending: true });
 
       if (error) throw new Error(error.message || "Error al consultar el inventario.");
@@ -226,9 +282,7 @@
 
       const { data, error } = await client
         .from(this.config.tableName)
-        .select(
-          "id, name, barcode, units_per_box, min_stock_alert, box_cost, unit_price, stock_units, lot, expiration_date, updated_at"
-        )
+        .select("*")
         .eq("barcode", clean)
         .limit(1);
 
@@ -252,11 +306,27 @@
         updated_at: new Date().toISOString(),
       };
 
-      const { data, error } = await client
+      if (this.supportsPresentation && payload.presentation) {
+        record.presentation = payload.presentation;
+      }
+
+      let { data, error } = await client
         .from(this.config.tableName)
         .insert(record)
         .select()
         .single();
+
+      if (error && record.presentation && isMissingColumnError(error, "presentation")) {
+        this.supportsPresentation = false;
+        delete record.presentation;
+        const retry = await client
+          .from(this.config.tableName)
+          .insert(record)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         if (error.code === "23505") {
@@ -274,12 +344,29 @@
         updated_at: new Date().toISOString(),
       };
 
-      const { data, error } = await client
+      if (!this.supportsPresentation) {
+        delete patch.presentation;
+      }
+
+      let { data, error } = await client
         .from(this.config.tableName)
         .update(patch)
         .eq("id", id)
         .select()
         .single();
+
+      if (error && "presentation" in patch && isMissingColumnError(error, "presentation")) {
+        this.supportsPresentation = false;
+        delete patch.presentation;
+        const retry = await client
+          .from(this.config.tableName)
+          .update(patch)
+          .eq("id", id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         if (error.code === "23505") {
@@ -304,35 +391,113 @@
       return true;
     }
 
-    subscribeRealtime(onEvent, onStatus) {
+    async fetchMovements(limit = 60) {
+      const client = this._ensureClient();
+      const { data, error } = await client
+        .from(this.config.movementsTableName)
+        .select("id, inventory_id, product_name, type, delta_units, detail, created_at")
+        .order("created_at", { ascending: false })
+        .limit(limit);
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { missingTable: true, rows: [] };
+        }
+        throw new Error(error.message || "Error al consultar los movimientos.");
+      }
+      return {
+        missingTable: false,
+        rows: (data || []).map(normalizeMovementRow).filter(Boolean),
+      };
+    }
+
+    async recordMovement({ inventory_id, product_name, type, delta_units, detail }) {
+      const client = this._ensureClient();
+      const record = {
+        inventory_id: inventory_id || null,
+        product_name: String(product_name || "").trim(),
+        type: String(type || "edicion"),
+        delta_units: parseInt(delta_units, 10) || 0,
+        detail: String(detail || "").trim(),
+      };
+
+      const { data, error } = await client
+        .from(this.config.movementsTableName)
+        .insert(record)
+        .select()
+        .single();
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { missingTable: true, row: null };
+        }
+        throw new Error(error.message || "No se pudo registrar el movimiento.");
+      }
+      return { missingTable: false, row: normalizeMovementRow(data) };
+    }
+
+    subscribeRealtime(arg1, arg2) {
       const client = this._ensureClient();
       this.disconnect();
 
-      const channelName = `amalah-inventory-${Date.now()}`;
-      this.channel = client
-        .channel(channelName)
-        .on(
+      let onInventoryEvent;
+      let onMovementEvent;
+      let onStatus;
+      let includeMovements = true;
+
+      if (arg1 && typeof arg1 === "object") {
+        onInventoryEvent = arg1.onInventoryEvent;
+        onMovementEvent = arg1.onMovementEvent;
+        onStatus = arg1.onStatus;
+        includeMovements = arg1.includeMovements !== false;
+      } else {
+        onInventoryEvent = arg1;
+        onStatus = arg2;
+        includeMovements = false;
+      }
+
+      const channelName = `amalah-live-${Date.now()}`;
+      let channel = client.channel(channelName).on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: this.config.tableName,
+        },
+        (payload) => {
+          if (typeof onInventoryEvent === "function") {
+            onInventoryEvent({
+              eventType: payload.eventType,
+              newRow: payload.new && payload.new.id ? normalizeRow(payload.new) : null,
+              oldRow: payload.old && payload.old.id ? payload.old : null,
+            });
+          }
+        }
+      );
+
+      if (includeMovements && typeof onMovementEvent === "function") {
+        channel = channel.on(
           "postgres_changes",
           {
             event: "*",
             schema: "public",
-            table: this.config.tableName,
+            table: this.config.movementsTableName,
           },
           (payload) => {
-            if (typeof onEvent === "function") {
-              onEvent({
-                eventType: payload.eventType,
-                newRow: payload.new && payload.new.id ? normalizeRow(payload.new) : null,
-                oldRow: payload.old && payload.old.id ? payload.old : null,
-              });
-            }
+            onMovementEvent({
+              eventType: payload.eventType,
+              newRow: payload.new && payload.new.id ? normalizeMovementRow(payload.new) : null,
+              oldRow: payload.old && payload.old.id ? payload.old : null,
+            });
           }
-        )
-        .subscribe((status) => {
-          if (typeof onStatus === "function") {
-            onStatus(status);
-          }
-        });
+        );
+      }
+
+      this.channel = channel.subscribe((status) => {
+        if (typeof onStatus === "function") {
+          onStatus(status);
+        }
+      });
 
       return this.channel;
     }
@@ -340,12 +505,16 @@
 
   const exported = {
     InventoryService,
+    VALID_PRESENTATIONS,
     isPlaceholder,
     isValidHttpUrl,
+    isMissingTableError,
+    isMissingColumnError,
     resolveConfig,
     saveStoredConnection,
     clearStoredConnection,
     normalizeRow,
+    normalizeMovementRow,
   };
 
   global.AmalahSupabase = exported;
