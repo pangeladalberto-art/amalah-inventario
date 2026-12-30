@@ -1,0 +1,19 @@
+{
+  "name": "Clínica Veterinaria Amalah — Inventario",
+  "short_name": "Amalah Inv.",
+  "description": "Control de inventario en tiempo real con escáner de códigos de barras y QR para Clínica Veterinaria Amalah.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F5F7F6",
+  "theme_color": "#0F5C52",
+  "lang": "es-MX",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

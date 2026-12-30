@@ -1,0 +1,731 @@
+<!DOCTYPE html>
+<html lang="es-MX">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F5C52" />
+  <meta name="description" content="Control de inventario en tiempo real con escáner de códigos de barras y QR para Clínica Veterinaria Amalah." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Amalah Inv." />
+  <title>Inventario — Clínica Veterinaria Amalah</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sticky Mobile Header -->
+    <header class="app-header">
+      <div class="header-inner">
+        <div class="brand">
+          <img src="./assets/icon.svg" alt="Clínica Veterinaria Amalah" class="brand-icon" width="36" height="36" />
+          <div class="brand-text">
+            <h1 class="brand-title">Amalah</h1>
+            <span class="brand-subtitle">Control de stock</span>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <button
+            type="button"
+            id="realtime-status-btn"
+            class="status-pill status-connecting"
+            title="Estado de conexión con Supabase Realtime"
+            aria-live="polite"
+          >
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="realtime-status-label">Conectando…</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-refresh"
+            class="icon-btn"
+            title="Sincronizar ahora"
+            aria-label="Sincronizar inventario ahora"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            id="btn-open-settings"
+            class="icon-btn"
+            aria-label="Configurar conexión a Supabase"
+            title="Configurar Supabase"
+          >
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Search + Quick Filter Strip -->
+      <div class="toolbar">
+        <div class="search-field">
+          <svg class="search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input
+            type="search"
+            id="search-input"
+            class="search-input"
+            placeholder="Buscar producto, código o lote…"
+            autocomplete="off"
+            aria-label="Buscar en inventario"
+          />
+          <button type="button" id="btn-clear-search" class="clear-search-btn hidden" aria-label="Limpiar búsqueda">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <div class="filter-row" role="tablist" aria-label="Filtrar inventario">
+          <button type="button" class="filter-chip active" data-filter="all" role="tab" aria-selected="true" id="filter-all">
+            Todos <span class="chip-count" id="count-all">0</span>
+          </button>
+          <button type="button" class="filter-chip" data-filter="low" role="tab" aria-selected="false" id="filter-low">
+            Stock bajo <span class="chip-count" id="count-low">0</span>
+          </button>
+          <button type="button" class="filter-chip" data-filter="expiring" role="tab" aria-selected="false" id="filter-expiring">
+            Caducidad <span class="chip-count" id="count-expiring">0</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="app-main" id="app-main">
+      <!-- Setup / Unconfigured State -->
+      <section id="setup-state" class="state-card hidden" aria-label="Configuración pendiente de Supabase">
+        <div class="state-icon state-icon-brand" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+            <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+          </svg>
+        </div>
+        <h2 class="state-title">Conecta tu proyecto de Supabase</h2>
+        <p class="state-desc">
+          El inventario de <strong>Clínica Veterinaria Amalah</strong> se sincroniza en tiempo real directamente con tu tabla <code>inventory</code> en Supabase (sin guardar el inventario en localStorage).
+        </p>
+        <div class="state-actions">
+          <button type="button" id="btn-setup-connect" class="btn btn-primary btn-lg">
+            Ingresar credenciales de Supabase
+          </button>
+        </div>
+        <p class="state-footnote">
+          También puedes pegar <code>SUPABASE_URL</code> y <code>SUPABASE_ANON_KEY</code> directamente en <code>config.js</code> y ejecutar <code>supabase_schema.sql</code> en el SQL Editor de Supabase.
+        </p>
+      </section>
+
+      <!-- Error State -->
+      <section id="error-state" class="state-card state-card-error hidden" aria-live="assertive">
+        <div class="state-icon state-icon-danger" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+        </div>
+        <h2 class="state-title">No se pudo conectar con Supabase</h2>
+        <p id="error-state-message" class="state-desc">Verifica tus credenciales y que la tabla <code>inventory</code> exista con RLS configurado.</p>
+        <div class="state-actions">
+          <button type="button" id="btn-retry-load" class="btn btn-primary">Reintentar</button>
+          <button type="button" id="btn-error-settings" class="btn btn-secondary">Revisar credenciales</button>
+        </div>
+      </section>
+
+      <!-- Loading Skeletons -->
+      <section id="loading-state" class="inventory-grid hidden" aria-label="Cargando inventario">
+        <div class="skeleton-card"></div>
+        <div class="skeleton-card"></div>
+        <div class="skeleton-card"></div>
+      </section>
+
+      <!-- Empty Inventory State -->
+      <section id="empty-state" class="state-card hidden">
+        <div class="state-icon state-icon-muted" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+            <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+            <line x1="12" y1="22.08" x2="12" y2="12"></line>
+          </svg>
+        </div>
+        <h2 id="empty-state-title" class="state-title">Tu inventario está vacío</h2>
+        <p id="empty-state-desc" class="state-desc">Escanea un código de barras o agrega tu primer producto veterinario para comenzar.</p>
+        <div class="state-actions">
+          <button type="button" id="btn-empty-scan" class="btn btn-primary">Escanear código</button>
+          <button type="button" id="btn-empty-add" class="btn btn-secondary">Agregar manual</button>
+        </div>
+      </section>
+
+      <!-- Live Inventory List -->
+      <section id="inventory-list" class="inventory-grid" aria-label="Lista de productos en inventario"></section>
+    </main>
+
+    <!-- Prominent Sticky Bottom Action Bar (Mobile Thumb Zone) -->
+    <nav class="bottom-bar" aria-label="Acciones principales">
+      <div class="bottom-bar-inner">
+        <button type="button" id="btn-scan-main" class="fab-scan">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 7V5a2 2 0 0 1 2-2h2"></path>
+            <path d="M17 3h2a2 2 0 0 1 2 2v2"></path>
+            <path d="M21 17v2a2 2 0 0 1-2 2h-2"></path>
+            <path d="M7 21H5a2 2 0 0 1-2-2v-2"></path>
+            <line x1="7" y1="12" x2="17" y2="12"></line>
+          </svg>
+          <span>Escanear</span>
+        </button>
+
+        <button type="button" id="btn-new-product" class="fab-add">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          <span>Nuevo</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL 1: Escáner de Códigos de Barras y QR                             -->
+  <!-- ====================================================================== -->
+  <div id="scanner-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="scanner-modal-title">
+    <div class="modal-sheet modal-scanner">
+      <div class="modal-header">
+        <div>
+          <h2 id="scanner-modal-title" class="modal-title">Escanear código</h2>
+          <p id="scanner-mode-subtitle" class="modal-subtitle">Apunta la cámara trasera al código de barras o QR</p>
+        </div>
+        <button type="button" id="btn-close-scanner" class="icon-btn" aria-label="Cerrar escáner">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body scanner-body">
+        <div class="scanner-viewport-wrap">
+          <div id="qr-reader" class="qr-reader-mount"></div>
+          <div id="scanner-overlay" class="scanner-overlay hidden" aria-hidden="true">
+            <div class="scanner-reticle">
+              <span class="corner tl"></span>
+              <span class="corner tr"></span>
+              <span class="corner bl"></span>
+              <span class="corner br"></span>
+              <span class="scan-line"></span>
+            </div>
+          </div>
+          <div id="scanner-status-box" class="scanner-status-box">
+            <p id="scanner-status-text">Iniciando cámara trasera…</p>
+          </div>
+        </div>
+
+        <div class="scanner-controls">
+          <button type="button" id="btn-toggle-torch" class="btn btn-secondary btn-sm hidden">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+            </svg>
+            <span id="torch-label">Linterna</span>
+          </button>
+          <button type="button" id="btn-restart-camera" class="btn btn-secondary btn-sm">
+            Reintentar cámara
+          </button>
+          <span class="scanner-formats-hint">EAN-13 · EAN-8 · UPC-A · Code 128 · QR</span>
+        </div>
+
+        <!-- Fallback manual / USB scanner input -->
+        <form id="manual-barcode-form" class="manual-barcode-box">
+          <label for="manual-barcode-input" class="field-label">¿Lector USB o captura manual?</label>
+          <div class="input-action-row">
+            <input
+              type="text"
+              id="manual-barcode-input"
+              class="form-input mono-input"
+              placeholder="Código de barras o QR"
+              autocomplete="off"
+              inputmode="text"
+            />
+            <button type="submit" id="btn-manual-barcode-submit" class="btn btn-primary">Usar</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL 2: Ficha de Producto (Entrada / Salida Rápida)                   -->
+  <!-- ====================================================================== -->
+  <div id="detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detail-product-name">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div class="detail-title-group">
+          <h2 id="detail-product-name" class="modal-title">Producto</h2>
+          <div id="detail-badges" class="badge-row"></div>
+        </div>
+        <button type="button" id="btn-close-detail" class="icon-btn" aria-label="Cerrar ficha">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body detail-body">
+        <!-- Live Stock Hero -->
+        <div id="detail-stock-hero" class="detail-stock-hero">
+          <div class="stock-hero-top">
+            <span class="stock-hero-label">Existencia actual</span>
+            <span id="detail-min-alert-label" class="stock-hero-min">Mínimo: 0</span>
+          </div>
+          <div class="stock-hero-value-row">
+            <strong id="detail-stock-count" class="stock-hero-number">0</strong>
+            <span class="stock-hero-unit">unidades</span>
+          </div>
+          <p id="detail-stock-boxes" class="stock-hero-sub hidden"></p>
+        </div>
+
+        <!-- Quick Movement Controls -->
+        <div class="movement-section">
+          <div class="movement-group">
+            <span class="movement-label movement-label-out">Registrar salida (descontar)</span>
+            <div class="movement-btn-row" id="detail-out-buttons">
+              <button type="button" class="move-btn move-out" data-delta="-1">−1</button>
+              <button type="button" class="move-btn move-out" data-delta="-5">−5</button>
+              <button type="button" class="move-btn move-out hidden" id="btn-out-box" data-delta="-1">−1 caja</button>
+            </div>
+          </div>
+
+          <div class="movement-group">
+            <span class="movement-label movement-label-in">Registrar entrada (sumar)</span>
+            <div class="movement-btn-row" id="detail-in-buttons">
+              <button type="button" class="move-btn move-in" data-delta="1">+1</button>
+              <button type="button" class="move-btn move-in" data-delta="5">+5</button>
+              <button type="button" class="move-btn move-in hidden" id="btn-in-box" data-delta="1">+1 caja</button>
+            </div>
+          </div>
+
+          <div class="custom-move-row">
+            <input
+              type="text"
+              id="detail-custom-qty"
+              class="form-input num-input"
+              inputmode="numeric"
+              placeholder="Cant."
+              aria-label="Cantidad personalizada"
+            />
+            <button type="button" id="btn-custom-out" class="btn btn-danger-soft">− Salida</button>
+            <button type="button" id="btn-custom-in" class="btn btn-success-soft">+ Entrada</button>
+          </div>
+        </div>
+
+        <!-- Product Metadata & Financials -->
+        <dl class="detail-meta-grid">
+          <div class="meta-item">
+            <dt>Precio venta</dt>
+            <dd id="detail-unit-price" class="tabular">$0.00</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Costo unitario</dt>
+            <dd id="detail-unit-cost" class="tabular">$0.00</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Utilidad</dt>
+            <dd id="detail-margin" class="tabular">0%</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Presentación</dt>
+            <dd id="detail-pack-info">Por pieza</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Código de barras</dt>
+            <dd id="detail-barcode" class="mono-text">Sin código</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Lote / Caducidad</dt>
+            <dd id="detail-lot-exp">No registrado</dd>
+          </div>
+        </dl>
+
+        <p id="detail-updated-at" class="detail-updated-at"></p>
+      </div>
+
+      <div class="modal-footer detail-footer">
+        <button type="button" id="btn-detail-delete" class="btn btn-ghost-danger">Eliminar</button>
+        <button type="button" id="btn-detail-edit" class="btn btn-primary">Editar producto</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL 3: Nuevo / Editar Producto (Mobile-First)                        -->
+  <!-- ====================================================================== -->
+  <div id="product-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
+    <div class="modal-sheet modal-product">
+      <div class="modal-header">
+        <div>
+          <h2 id="product-modal-title" class="modal-title">Nuevo producto</h2>
+          <p class="modal-subtitle">Se sincroniza al instante con todos los celulares</p>
+        </div>
+        <button type="button" id="btn-close-product" class="icon-btn" aria-label="Cerrar formulario">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <form id="product-form" class="product-form" novalidate>
+        <div class="modal-body form-body">
+          <input type="hidden" id="field-id" value="" />
+
+          <!-- Name -->
+          <div class="form-group">
+            <label for="field-name" class="field-label">Nombre del producto <span class="req">*</span></label>
+            <input
+              type="text"
+              id="field-name"
+              class="form-input"
+              placeholder="Ej. Vacuna Quíntuple, Amoxicilina 250 mg"
+              autocomplete="off"
+              required
+            />
+          </div>
+
+          <!-- Barcode with inline camera button -->
+          <div class="form-group">
+            <label for="field-barcode" class="field-label">Código de barras / QR</label>
+            <div class="input-action-row">
+              <input
+                type="text"
+                id="field-barcode"
+                class="form-input mono-input"
+                placeholder="Opcional — escanea o escribe"
+                autocomplete="off"
+              />
+              <button
+                type="button"
+                id="btn-scan-barcode-field"
+                class="camera-inline-btn"
+                aria-label="Escanear código de barras con la cámara"
+                title="Escanear con cámara"
+              >
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                  <circle cx="12" cy="13" r="4"></circle>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Purchase Mode Selector -->
+          <div class="form-group">
+            <span class="field-label" id="purchase-mode-label">¿Cómo compras este producto?</span>
+            <div class="segmented-control" role="radiogroup" aria-labelledby="purchase-mode-label">
+              <button
+                type="button"
+                id="mode-unit-btn"
+                class="segmented-btn active"
+                data-mode="unit"
+                role="radio"
+                aria-checked="true"
+              >
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <path d="M12 8v8"></path>
+                  <path d="M8 12h8"></path>
+                </svg>
+                <span>Por pieza / unidad</span>
+              </button>
+              <button
+                type="button"
+                id="mode-box-btn"
+                class="segmented-btn"
+                data-mode="box"
+                role="radio"
+                aria-checked="false"
+              >
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+                  <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+                  <line x1="12" y1="22.08" x2="12" y2="12"></line>
+                </svg>
+                <span>Por caja / paquete</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Box-only field: Unidades por caja -->
+          <div id="units-per-box-group" class="form-group hidden">
+            <label for="field-units-per-box" class="field-label">Unidades por caja <span class="req">*</span></label>
+            <input
+              type="text"
+              id="field-units-per-box"
+              class="form-input num-input"
+              inputmode="numeric"
+              placeholder="Ej. 10"
+              autocomplete="off"
+            />
+          </div>
+
+          <!-- Cost & Sale Price Row -->
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="field-box-cost" id="label-box-cost" class="field-label">Costo de compra ($)</label>
+              <div class="currency-input-wrap">
+                <span class="currency-prefix" aria-hidden="true">$</span>
+                <input
+                  type="text"
+                  id="field-box-cost"
+                  class="form-input num-input has-prefix"
+                  inputmode="decimal"
+                  placeholder="0.00"
+                  autocomplete="off"
+                />
+              </div>
+              <span id="unit-cost-hint" class="field-hint hidden"></span>
+            </div>
+
+            <div class="form-group">
+              <label for="field-unit-price" class="field-label">Precio venta / u ($)</label>
+              <div class="currency-input-wrap">
+                <span class="currency-prefix" aria-hidden="true">$</span>
+                <input
+                  type="text"
+                  id="field-unit-price"
+                  class="form-input num-input has-prefix"
+                  inputmode="decimal"
+                  placeholder="0.00"
+                  autocomplete="off"
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- Suggested Margin Chips -->
+          <div class="margin-chips-row">
+            <span class="margin-chips-label">Margen sugerido:</span>
+            <div class="margin-chips-group">
+              <button type="button" class="margin-chip" data-margin="30">+30%</button>
+              <button type="button" class="margin-chip" data-margin="50">+50%</button>
+              <button type="button" class="margin-chip" data-margin="100">+100%</button>
+            </div>
+          </div>
+
+          <!-- Financial Summary Traffic Light -->
+          <div id="financial-summary" class="financial-card traffic-gray" aria-live="polite">
+            <div class="financial-top">
+              <div class="traffic-indicator">
+                <span class="traffic-light-dot" aria-hidden="true"></span>
+                <strong id="financial-status-text">Margen 0%</strong>
+              </div>
+              <span id="financial-percent-badge" class="financial-pct-pill">0%</span>
+            </div>
+            <div class="financial-metrics">
+              <div class="fin-metric">
+                <span class="fin-label">Costo / u</span>
+                <strong id="fin-unit-cost" class="fin-val tabular">$0.00</strong>
+              </div>
+              <div class="fin-metric">
+                <span class="fin-label">Venta / u</span>
+                <strong id="fin-unit-price" class="fin-val tabular">$0.00</strong>
+              </div>
+              <div class="fin-metric">
+                <span class="fin-label">Ganancia / u</span>
+                <strong id="fin-profit" class="fin-val tabular">$0.00</strong>
+              </div>
+            </div>
+          </div>
+
+          <!-- Stock & Alert Row -->
+          <div class="form-row-2">
+            <div class="form-group">
+              <div class="label-with-toggle">
+                <label for="field-stock" id="label-stock" class="field-label">Stock inicial (unidades)</label>
+                <div id="edit-stock-unit-toggle" class="mini-toggle hidden" role="group" aria-label="Unidad para capturar stock">
+                  <button type="button" class="mini-toggle-btn active" data-stock-mode="units">Unid.</button>
+                  <button type="button" class="mini-toggle-btn" data-stock-mode="boxes">Cajas</button>
+                </div>
+              </div>
+              <input
+                type="text"
+                id="field-stock"
+                class="form-input num-input"
+                inputmode="numeric"
+                placeholder="0"
+                autocomplete="off"
+              />
+            </div>
+
+            <div class="form-group">
+              <label for="field-min-alert" class="field-label">Alerta mínimo (u)</label>
+              <input
+                type="text"
+                id="field-min-alert"
+                class="form-input num-input"
+                inputmode="numeric"
+                placeholder="5"
+                autocomplete="off"
+              />
+            </div>
+          </div>
+
+          <!-- Live Box-to-Units Readout -->
+          <div id="box-conversion-banner" class="conversion-banner hidden" aria-live="polite">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="20 6 9 17 4 12"></polyline>
+            </svg>
+            <span id="box-conversion-text">Equivale a 0 unidades totales</span>
+          </div>
+
+          <!-- Collapsible Optional Section: Lote y Caducidad -->
+          <div class="collapsible-section">
+            <button
+              type="button"
+              id="btn-toggle-lot-section"
+              class="collapsible-trigger"
+              aria-expanded="false"
+              aria-controls="lot-expiry-panel"
+            >
+              <span class="collapsible-title-wrap">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+                  <line x1="16" y1="2" x2="16" y2="6"></line>
+                  <line x1="8" y1="2" x2="8" y2="6"></line>
+                  <line x1="3" y1="10" x2="21" y2="10"></line>
+                </svg>
+                <span>Lote y caducidad</span>
+                <span class="optional-tag">Opcional</span>
+              </span>
+              <svg class="chevron-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+
+            <div id="lot-expiry-panel" class="collapsible-panel hidden">
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="field-lot" class="field-label">Número de lote</label>
+                  <input
+                    type="text"
+                    id="field-lot"
+                    class="form-input"
+                    placeholder="Ej. L-2026-09"
+                    autocomplete="off"
+                  />
+                </div>
+                <div class="form-group">
+                  <label for="field-expiration" class="field-label">Fecha de caducidad</label>
+                  <input
+                    type="date"
+                    id="field-expiration"
+                    class="form-input"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <p id="form-error-msg" class="form-error-banner hidden" role="alert"></p>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-product" class="btn btn-secondary">Cancelar</button>
+          <button type="submit" id="btn-save-product" class="btn btn-primary">Guardar producto</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL 4: Configuración de Supabase                                     -->
+  <!-- ====================================================================== -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h2 id="settings-modal-title" class="modal-title">Conexión a Supabase</h2>
+          <p class="modal-subtitle">Tabla: <code>inventory</code> · Realtime activo</p>
+        </div>
+        <button type="button" id="btn-close-settings" class="icon-btn" aria-label="Cerrar configuración">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <form id="settings-form" class="product-form" novalidate>
+        <div class="modal-body form-body">
+          <div class="info-callout">
+            Pega aquí tu <strong>Project URL</strong> y <strong>Anon Key</strong> de Supabase (o edita <code>config.js</code> antes de publicar la app). El inventario nunca se almacena en localStorage.
+          </div>
+
+          <div class="form-group">
+            <label for="settings-url" class="field-label">SUPABASE_URL <span class="req">*</span></label>
+            <input
+              type="url"
+              id="settings-url"
+              class="form-input mono-input"
+              placeholder="https://tu-proyecto.supabase.co"
+              autocomplete="off"
+              required
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="settings-key" class="field-label">SUPABASE_ANON_KEY <span class="req">*</span></label>
+            <textarea
+              id="settings-key"
+              class="form-input mono-input settings-textarea"
+              rows="3"
+              placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+              autocomplete="off"
+              required
+            ></textarea>
+          </div>
+
+          <div class="settings-sql-hint">
+            <span>¿Aún no creas la tabla <code>inventory</code>?</span>
+            <button type="button" id="btn-copy-sql" class="link-btn">Copiar script SQL</button>
+          </div>
+
+          <p id="settings-error-msg" class="form-error-banner hidden" role="alert"></p>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-clear-settings" class="btn btn-ghost-danger">Limpiar</button>
+          <button type="submit" id="btn-save-settings" class="btn btn-primary">Conectar ahora</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Vendor & App Scripts (zero build step, standalone) -->
+  <script src="./vendor/supabase.min.js"></script>
+  <script src="./vendor/html5-qrcode.min.js"></script>
+  <script src="./config.js"></script>
+  <script src="./supabase-service.js"></script>
+  <script src="./scanner.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

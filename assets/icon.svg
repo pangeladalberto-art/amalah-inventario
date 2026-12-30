@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect width="128" height="128" rx="30" fill="#0F5C52"/>
+  <rect x="10" y="10" width="108" height="108" rx="22" stroke="#2D8B7E" stroke-width="2" stroke-opacity="0.5"/>
+  <!-- Veterinary cross + subtle paw silhouette -->
+  <path d="M54 32C54 28.6863 56.6863 26 60 26H68C71.3137 26 74 28.6863 74 32V54H96C99.3137 54 102 56.6863 102 60V68C102 71.3137 99.3137 74 96 74H74V96C74 99.3137 71.3137 102 68 102H60C56.6863 102 54 99.3137 54 96V74H32C28.6863 74 26 71.3137 26 68V60C26 56.6863 28.6863 54 32 54H54V32Z" fill="#FFFFFF" fill-opacity="0.96"/>
+  <circle cx="64" cy="64" r="9" fill="#0F5C52"/>
+  <circle cx="55.5" cy="54.5" r="3.4" fill="#0F5C52"/>
+  <circle cx="72.5" cy="54.5" r="3.4" fill="#0F5C52"/>
+  <circle cx="64" cy="51.5" r="3.4" fill="#0F5C52"/>
+</svg>
