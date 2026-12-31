@@ -90,9 +90,35 @@ create index if not exists inventory_movements_created_at_idx
 create index if not exists inventory_movements_inventory_id_idx
   on public.inventory_movements (inventory_id);
 
--- 5. Habilitar Realtime (postgres_changes) para ambas tablas
+-- 4b. Tabla de múltiples lotes y caducidades por producto (FEFO)
+create table if not exists public.inventory_batches (
+  id uuid primary key default gen_random_uuid(),
+  inventory_id uuid not null references public.inventory(id) on delete cascade,
+  lot text,
+  expiration_date date,
+  stock numeric not null default 0 check (stock >= 0),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists inventory_batches_inventory_id_idx
+  on public.inventory_batches (inventory_id);
+
+create index if not exists inventory_batches_fefo_idx
+  on public.inventory_batches (inventory_id, expiration_date asc nulls last, created_at asc);
+
+-- Migración idempotente: crear un lote inicial para productos existentes que aún no tienen lotes
+insert into public.inventory_batches (inventory_id, lot, expiration_date, stock)
+select i.id, i.lot, i.expiration_date, i.stock_units
+from public.inventory i
+where not exists (
+  select 1 from public.inventory_batches b where b.inventory_id = i.id
+)
+  and (i.stock_units > 0 or i.lot is not null or i.expiration_date is not null);
+
+-- 5. Habilitar Realtime (postgres_changes) para inventario, movimientos y lotes
 alter table public.inventory replica identity full;
 alter table public.inventory_movements replica identity full;
+alter table public.inventory_batches replica identity full;
 
 do $$
 begin
@@ -114,6 +140,16 @@ begin
       and tablename = 'inventory_movements'
   ) then
     alter publication supabase_realtime add table public.inventory_movements;
+  end if;
+
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'inventory_batches'
+  ) then
+    alter publication supabase_realtime add table public.inventory_batches;
   end if;
 end $$;
 
@@ -170,6 +206,37 @@ create policy "Amalah movimientos insercion"
 drop policy if exists "Amalah movimientos eliminacion" on public.inventory_movements;
 create policy "Amalah movimientos eliminacion"
   on public.inventory_movements
+  for delete
+  to anon, authenticated
+  using (true);
+
+alter table public.inventory_batches enable row level security;
+
+drop policy if exists "Amalah lotes lectura" on public.inventory_batches;
+create policy "Amalah lotes lectura"
+  on public.inventory_batches
+  for select
+  to anon, authenticated
+  using (true);
+
+drop policy if exists "Amalah lotes insercion" on public.inventory_batches;
+create policy "Amalah lotes insercion"
+  on public.inventory_batches
+  for insert
+  to anon, authenticated
+  with check (true);
+
+drop policy if exists "Amalah lotes actualizacion" on public.inventory_batches;
+create policy "Amalah lotes actualizacion"
+  on public.inventory_batches
+  for update
+  to anon, authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists "Amalah lotes eliminacion" on public.inventory_batches;
+create policy "Amalah lotes eliminacion"
+  on public.inventory_batches
   for delete
   to anon, authenticated
   using (true);

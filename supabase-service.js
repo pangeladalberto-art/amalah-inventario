@@ -107,6 +107,7 @@
     const fileCfg = global.AMALAH_CONFIG || {};
     const tableName = fileCfg.TABLE_NAME || "inventory";
     const movementsTableName = fileCfg.MOVEMENTS_TABLE_NAME || "inventory_movements";
+    const batchesTableName = fileCfg.BATCHES_TABLE_NAME || "inventory_batches";
 
     if (isValidHttpUrl(fileCfg.SUPABASE_URL) && !isPlaceholder(fileCfg.SUPABASE_ANON_KEY)) {
       return {
@@ -115,6 +116,7 @@
         anonKey: fileCfg.SUPABASE_ANON_KEY.trim(),
         tableName,
         movementsTableName,
+        batchesTableName,
         source: "config.js",
       };
     }
@@ -127,6 +129,7 @@
         anonKey: stored.anonKey,
         tableName,
         movementsTableName,
+        batchesTableName,
         source: "ui",
       };
     }
@@ -137,6 +140,7 @@
       anonKey: "",
       tableName,
       movementsTableName,
+      batchesTableName,
       source: "none",
     };
   }
@@ -192,6 +196,20 @@
     };
   }
 
+  function normalizeBatchRow(row) {
+    if (!row || typeof row !== "object") return null;
+    const rawStock = Number(row.stock);
+    const stock = Number.isFinite(rawStock) ? Math.max(0, Math.round(rawStock * 1000) / 1000) : 0;
+    return {
+      id: row.id,
+      inventory_id: row.inventory_id || null,
+      lot: row.lot ? String(row.lot).trim() : null,
+      expiration_date: row.expiration_date ? String(row.expiration_date).slice(0, 10) : null,
+      stock,
+      created_at: row.created_at || new Date().toISOString(),
+    };
+  }
+
   class InventoryService {
     constructor() {
       this.client = null;
@@ -216,6 +234,7 @@
       const fileCfg = global.AMALAH_CONFIG || {};
       const tableName = fileCfg.TABLE_NAME || "inventory";
       const movementsTableName = fileCfg.MOVEMENTS_TABLE_NAME || "inventory_movements";
+      const batchesTableName = fileCfg.BATCHES_TABLE_NAME || "inventory_batches";
 
       if (overrideConfig) {
         this.config = {
@@ -224,6 +243,7 @@
           anonKey: overrideConfig.anonKey.trim(),
           tableName,
           movementsTableName,
+          batchesTableName,
           source: overrideConfig.source || "ui",
         };
       } else {
@@ -473,24 +493,180 @@
       return { missingTable: false, row: normalizeMovementRow(data) };
     }
 
+    async fetchAllBatches() {
+      const client = this._ensureClient();
+      const { data, error } = await client
+        .from(this.config.batchesTableName)
+        .select("id, inventory_id, lot, expiration_date, stock, created_at")
+        .order("expiration_date", { ascending: true, nullsFirst: false })
+        .order("created_at", { ascending: true });
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { missingTable: true, rows: [] };
+        }
+        throw new Error(error.message || "Error al consultar los lotes.");
+      }
+      return {
+        missingTable: false,
+        rows: (data || []).map(normalizeBatchRow).filter(Boolean),
+      };
+    }
+
+    async createBatch({ inventory_id, lot, expiration_date, stock }) {
+      const client = this._ensureClient();
+      const numStock = Number(stock);
+      const record = {
+        inventory_id,
+        lot: typeof lot === "string" && lot.trim() ? lot.trim() : null,
+        expiration_date:
+          typeof expiration_date === "string" && expiration_date.trim()
+            ? expiration_date.trim().slice(0, 10)
+            : null,
+        stock: Number.isFinite(numStock) ? Math.max(0, numStock) : 0,
+      };
+
+      const { data, error } = await client
+        .from(this.config.batchesTableName)
+        .insert(record)
+        .select()
+        .single();
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { missingTable: true, row: null };
+        }
+        throw new Error(error.message || "No se pudo guardar el lote.");
+      }
+      return { missingTable: false, row: normalizeBatchRow(data) };
+    }
+
+    async updateBatch(id, payload) {
+      const client = this._ensureClient();
+      const patch = {};
+      if ("lot" in payload) {
+        patch.lot = typeof payload.lot === "string" && payload.lot.trim() ? payload.lot.trim() : null;
+      }
+      if ("expiration_date" in payload) {
+        patch.expiration_date =
+          typeof payload.expiration_date === "string" && payload.expiration_date.trim()
+            ? payload.expiration_date.trim().slice(0, 10)
+            : null;
+      }
+      if ("stock" in payload) {
+        const numStock = Number(payload.stock);
+        patch.stock = Number.isFinite(numStock) ? Math.max(0, numStock) : 0;
+      }
+
+      const { data, error } = await client
+        .from(this.config.batchesTableName)
+        .update(patch)
+        .eq("id", id)
+        .select()
+        .single();
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { missingTable: true, row: null };
+        }
+        throw new Error(error.message || "No se pudo actualizar el lote.");
+      }
+      return { missingTable: false, row: normalizeBatchRow(data) };
+    }
+
+    async deleteBatch(id) {
+      const client = this._ensureClient();
+      const { error } = await client.from(this.config.batchesTableName).delete().eq("id", id);
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { missingTable: true, deleted: false };
+        }
+        throw new Error(error.message || "No se pudo eliminar el lote.");
+      }
+      return { missingTable: false, deleted: true };
+    }
+
+    async syncProductBatches(inventoryId, desiredBatches, existingBatches = []) {
+      const desired = Array.isArray(desiredBatches) ? desiredBatches : [];
+      const existing = Array.isArray(existingBatches) ? existingBatches : [];
+      const existingById = new Map(existing.map((b) => [b.id, b]));
+      const keepIds = new Set();
+      const savedRows = [];
+
+      for (const entry of desired) {
+        const cleanLot = typeof entry.lot === "string" && entry.lot.trim() ? entry.lot.trim() : null;
+        const cleanExp =
+          typeof entry.expiration_date === "string" && entry.expiration_date.trim()
+            ? entry.expiration_date.trim().slice(0, 10)
+            : null;
+        const cleanStock = Math.max(0, Number(entry.stock) || 0);
+
+        if (entry.id && existingById.has(entry.id)) {
+          keepIds.add(entry.id);
+          const prev = existingById.get(entry.id);
+          const changed =
+            (prev.lot || null) !== cleanLot ||
+            (prev.expiration_date || null) !== cleanExp ||
+            Number(prev.stock) !== cleanStock;
+          if (changed) {
+            const res = await this.updateBatch(entry.id, {
+              lot: cleanLot,
+              expiration_date: cleanExp,
+              stock: cleanStock,
+            });
+            if (res.missingTable) return { missingTable: true, rows: [] };
+            if (res.row) savedRows.push(res.row);
+          } else {
+            savedRows.push(prev);
+          }
+        } else {
+          const res = await this.createBatch({
+            inventory_id: inventoryId,
+            lot: cleanLot,
+            expiration_date: cleanExp,
+            stock: cleanStock,
+          });
+          if (res.missingTable) return { missingTable: true, rows: [] };
+          if (res.row) {
+            keepIds.add(res.row.id);
+            savedRows.push(res.row);
+          }
+        }
+      }
+
+      for (const oldBatch of existing) {
+        if (!keepIds.has(oldBatch.id)) {
+          const delRes = await this.deleteBatch(oldBatch.id);
+          if (delRes.missingTable) return { missingTable: true, rows: [] };
+        }
+      }
+
+      return { missingTable: false, rows: savedRows };
+    }
+
     subscribeRealtime(arg1, arg2) {
       const client = this._ensureClient();
       this.disconnect();
 
       let onInventoryEvent;
       let onMovementEvent;
+      let onBatchEvent;
       let onStatus;
       let includeMovements = true;
+      let includeBatches = true;
 
       if (arg1 && typeof arg1 === "object") {
         onInventoryEvent = arg1.onInventoryEvent;
         onMovementEvent = arg1.onMovementEvent;
+        onBatchEvent = arg1.onBatchEvent;
         onStatus = arg1.onStatus;
         includeMovements = arg1.includeMovements !== false;
+        includeBatches = arg1.includeBatches !== false;
       } else {
         onInventoryEvent = arg1;
         onStatus = arg2;
         includeMovements = false;
+        includeBatches = false;
       }
 
       const channelName = `amalah-live-${Date.now()}`;
@@ -530,6 +706,24 @@
         );
       }
 
+      if (includeBatches && typeof onBatchEvent === "function") {
+        channel = channel.on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: this.config.batchesTableName,
+          },
+          (payload) => {
+            onBatchEvent({
+              eventType: payload.eventType,
+              newRow: payload.new && payload.new.id ? normalizeBatchRow(payload.new) : null,
+              oldRow: payload.old && payload.old.id ? payload.old : null,
+            });
+          }
+        );
+      }
+
       this.channel = channel.subscribe((status) => {
         if (typeof onStatus === "function") {
           onStatus(status);
@@ -552,6 +746,7 @@
     clearStoredConnection,
     normalizeRow,
     normalizeMovementRow,
+    normalizeBatchRow,
   };
 
   global.AmalahSupabase = exported;

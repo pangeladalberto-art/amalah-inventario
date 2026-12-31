@@ -57,6 +57,7 @@ amalah-inventario/
 Ejecuta [`supabase_schema.sql`](./supabase_schema.sql) en **Supabase Dashboard → SQL Editor → New Query → Run**.  
 Es **idempotente** (seguro aunque ya tengas productos en `inventory`):
 - Agrega las columnas `presentation` (asignando `box_tablets` a productos con `units_per_box > 1` y `piece` al resto) y `active_ingredient` (**Principio activo**, con índice de búsqueda) a `public.inventory`.
+- Crea la tabla `public.inventory_batches` para múltiples lotes y caducidades por producto (**FEFO**), migra de forma segura el lote inicial de productos existentes que aún no tienen lotes, y activa RLS y Realtime.
 - Crea la tabla `public.inventory_movements` con índices, políticas RLS y publicación en `supabase_realtime`.
 
 ## Despliegue en Vercel

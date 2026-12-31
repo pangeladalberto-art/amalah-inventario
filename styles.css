@@ -2739,3 +2739,437 @@ code {
     transform: translateY(0) scale(1) rotate(0deg);
   }
 }
+
+/* ==========================================================================
+   FEFO Batches (Multiple Lots / Expirations) & Internal Barcode Generator
+   ========================================================================== */
+
+.badge-batches {
+  background: #e2f2ff;
+  color: #134e7c;
+}
+
+.btn-xs {
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.input-readonly-auto {
+  background: #eef4f1 !important;
+  color: var(--brand) !important;
+  font-weight: 800;
+}
+
+/* Internal Code Generator row under Barcode input */
+.barcode-helper-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.btn-generate-code {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 2px solid var(--ink-border);
+  background: #fff3c4;
+  color: var(--ink-border);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 800;
+  box-shadow: var(--shadow-retro-xs);
+  cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.12s ease;
+}
+
+.btn-generate-code:hover {
+  background: #ffe799;
+}
+
+.btn-generate-code:active {
+  transform: translate(1px, 1px);
+  box-shadow: 0 0 0 var(--ink-border);
+}
+
+.barcode-helper-hint {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* Detail Modal: FEFO Batch Selector */
+.batch-selector-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  border: 2px solid var(--ink-border);
+  background: #faf7ef;
+}
+
+.batch-selector-label {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-border);
+}
+
+.batch-select {
+  min-height: 40px;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 6px 10px;
+  background: #ffffff;
+}
+
+.batch-fefo-hint {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--brand);
+}
+
+/* Detail Modal: Multi-Lot FEFO Panel */
+.batches-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 2px solid var(--ink-border);
+  background: #faf5e8;
+}
+
+.batches-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.batches-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.batches-panel-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink-border);
+}
+
+.batches-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 21px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--ink-border);
+  background: #ffffff;
+  color: var(--ink-border);
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.batches-missing-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1.5px solid var(--ink-border);
+  background: var(--warning-soft);
+  color: var(--ink-border);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.batches-empty-hint {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.batch-editor-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px;
+  border-radius: 12px;
+  border: 2px solid var(--ink-border);
+  background: #ffffff;
+  box-shadow: var(--shadow-retro-xs);
+}
+
+.batch-editor-title {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink-border);
+}
+
+.batch-editor-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.batch-editor-grid .form-group:last-child {
+  grid-column: 1 / -1;
+}
+
+.batch-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.batches-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.batch-row-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  border: 2px solid var(--ink-border);
+  background: #ffffff;
+  box-shadow: 2px 2px 0 rgba(22, 42, 38, 0.16);
+}
+
+.batch-row-card.is-fefo-next {
+  background: #f2fbf7;
+}
+
+.batch-row-card.is-selected {
+  box-shadow: 3px 3px 0 var(--brand);
+}
+
+.batch-row-card.is-empty {
+  opacity: 0.72;
+  background: #f5f3ec;
+}
+
+.batch-row-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.batch-row-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.batch-row-name-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.batch-row-lot {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-border);
+  word-break: break-word;
+}
+
+.batch-fefo-tag {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--ink-border);
+  background: #ffd86b;
+  color: var(--ink-border);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.batch-exp-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 800;
+  border: 1.5px solid var(--ink-border);
+}
+
+.batch-exp-ok {
+  background: var(--bg-subtle);
+  color: var(--ink-border);
+}
+
+.batch-exp-warn {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.batch-exp-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.batch-exp-none {
+  background: var(--neutral-soft);
+  color: var(--neutral);
+}
+
+.batch-row-stock-pill {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.05;
+}
+
+.batch-stock-num {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink-border);
+}
+
+.batch-stock-unit {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.batch-row-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.batch-mini-btn {
+  min-height: 32px;
+  padding: 0 6px;
+  border-radius: 9px;
+  border: 1.5px solid var(--ink-border);
+  background: var(--bg-surface);
+  color: var(--ink-border);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.batch-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.batch-mini-out {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.batch-mini-in {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.batch-mini-del {
+  background: #fff5f6;
+  color: var(--danger);
+}
+
+/* Product Form Modal: Multi-Batch Editor */
+.form-batches-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.form-batches-summary {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--brand);
+}
+
+.form-batches-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.form-batch-item {
+  padding: 10px;
+  border-radius: 11px;
+  border: 1.5px solid var(--ink-border);
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.form-batch-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.form-batch-badge {
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-border);
+}
+
+.form-batch-remove-btn {
+  padding: 2px 9px;
+  border-radius: 8px;
+  border: 1.5px solid var(--ink-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.form-batch-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.form-batch-grid .form-group:last-child {
+  grid-column: 1 / -1;
+}
+

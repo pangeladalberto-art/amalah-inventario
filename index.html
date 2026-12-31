@@ -461,6 +461,14 @@
 
         <!-- Quick Movement Controls -->
         <div class="movement-section">
+          <div id="detail-batch-selector-wrap" class="batch-selector-row hidden">
+            <label for="detail-batch-select" class="batch-selector-label">Lote para entrada / salida</label>
+            <select id="detail-batch-select" class="form-input batch-select" aria-label="Elegir lote para el movimiento">
+              <option value="auto">Automático FEFO (caduca primero)</option>
+            </select>
+            <span id="detail-batch-fefo-hint" class="batch-fefo-hint"></span>
+          </div>
+
           <div class="movement-group">
             <span class="movement-label movement-label-out">Registrar salida (descontar)</span>
             <div class="movement-btn-row" id="detail-out-buttons">
@@ -493,6 +501,47 @@
           </div>
         </div>
 
+        <!-- Multi-Lot / FEFO Batches Section -->
+        <section id="detail-batches-section" class="batches-panel" aria-label="Lotes y caducidades">
+          <div class="batches-panel-header">
+            <div class="batches-title-wrap">
+              <h3 class="batches-panel-title">Lotes y caducidades (FEFO)</h3>
+              <span id="detail-batches-count" class="batches-count-pill">0</span>
+            </div>
+            <button type="button" id="btn-detail-add-batch" class="btn btn-secondary btn-xs">+ Agregar lote</button>
+          </div>
+
+          <div id="detail-batches-missing-note" class="batches-missing-note hidden">
+            <span>Ejecuta <code>supabase_schema.sql</code> en Supabase para habilitar múltiples lotes (<code>inventory_batches</code>).</span>
+            <button type="button" id="btn-copy-batches-sql" class="link-btn">Copiar SQL</button>
+          </div>
+
+          <form id="detail-batch-editor" class="batch-editor-card hidden" novalidate>
+            <input type="hidden" id="detail-batch-edit-id" value="" />
+            <div class="batch-editor-title" id="detail-batch-editor-title">Nuevo lote</div>
+            <div class="batch-editor-grid">
+              <div class="form-group">
+                <label for="detail-batch-lot" class="field-label">Núm. de lote</label>
+                <input type="text" id="detail-batch-lot" class="form-input" placeholder="Ej. L-2026-09" autocomplete="off" />
+              </div>
+              <div class="form-group">
+                <label for="detail-batch-exp" class="field-label">Caducidad</label>
+                <input type="date" id="detail-batch-exp" class="form-input" />
+              </div>
+              <div class="form-group">
+                <label for="detail-batch-stock" id="detail-batch-stock-label" class="field-label">Cantidad</label>
+                <input type="text" id="detail-batch-stock" class="form-input num-input" inputmode="numeric" placeholder="Ej. 10" autocomplete="off" />
+              </div>
+            </div>
+            <div class="batch-editor-actions">
+              <button type="button" id="btn-detail-batch-cancel" class="btn btn-secondary btn-sm">Cancelar</button>
+              <button type="submit" id="btn-detail-batch-save" class="btn btn-primary btn-sm">Guardar lote</button>
+            </div>
+          </form>
+
+          <div id="detail-batches-list" class="batches-list"></div>
+        </section>
+
         <!-- Product Metadata & Financials -->
         <dl class="detail-meta-grid">
           <div class="meta-item">
@@ -516,7 +565,7 @@
             <dd id="detail-barcode" class="mono-text">Sin código</dd>
           </div>
           <div class="meta-item">
-            <dt>Lote / Caducidad</dt>
+            <dt>Próxima caducidad</dt>
             <dd id="detail-lot-exp">No registrado</dd>
           </div>
         </dl>
@@ -578,7 +627,7 @@
             />
           </div>
 
-          <!-- Barcode with inline camera button -->
+          <!-- Barcode with inline camera & internal code generator -->
           <div class="form-group">
             <label for="field-barcode" class="field-label">Código de barras / QR</label>
             <div class="input-action-row">
@@ -586,7 +635,7 @@
                 type="text"
                 id="field-barcode"
                 class="form-input mono-input"
-                placeholder="Opcional — escanea o escribe"
+                placeholder="Opcional — escanea, escribe o genera"
                 autocomplete="off"
               />
               <button
@@ -601,6 +650,21 @@
                   <circle cx="12" cy="13" r="4"></circle>
                 </svg>
               </button>
+            </div>
+            <div class="barcode-helper-row">
+              <button type="button" id="btn-generate-internal-code" class="btn-generate-code">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 5v14"></path>
+                  <path d="M7 5v14"></path>
+                  <path d="M11 5v14"></path>
+                  <path d="M15 5v9"></path>
+                  <path d="M19 5v9"></path>
+                  <path d="M16 19h6"></path>
+                  <path d="M19 16v6"></path>
+                </svg>
+                <span>Generar código interno</span>
+              </button>
+              <span class="barcode-helper-hint">Para productos sin etiqueta (ej. AML-0001)</span>
             </div>
           </div>
 
@@ -781,28 +845,17 @@
             <span id="box-conversion-text">Equivale a 0 unidades totales</span>
           </div>
 
-          <!-- Always-visible Lote y Caducidad -->
-          <div class="lot-expiry-card">
-            <div class="form-row-2">
-              <div class="form-group">
-                <label for="field-lot" class="field-label">Lote (opcional)</label>
-                <input
-                  type="text"
-                  id="field-lot"
-                  class="form-input"
-                  placeholder="Ej. L-2026-09"
-                  autocomplete="off"
-                />
+          <!-- Always-visible Multi-Lot & Expiration Editor (FEFO) -->
+          <div id="form-batches-card" class="lot-expiry-card">
+            <div class="form-batches-header">
+              <div>
+                <span class="field-label">Lotes y caducidades (FEFO)</span>
+                <span id="form-batches-summary" class="form-batches-summary hidden"></span>
               </div>
-              <div class="form-group">
-                <label for="field-expiration" class="field-label">Fecha de caducidad</label>
-                <input
-                  type="date"
-                  id="field-expiration"
-                  class="form-input"
-                />
-              </div>
+              <button type="button" id="btn-form-add-batch" class="btn btn-secondary btn-xs">+ Agregar otro lote</button>
             </div>
+
+            <div id="form-batches-list" class="form-batches-list"></div>
           </div>
 
           <p id="form-error-msg" class="form-error-banner hidden" role="alert"></p>
@@ -824,7 +877,7 @@
       <div class="modal-header">
         <div>
           <h2 id="settings-modal-title" class="modal-title">Conexión a Supabase</h2>
-          <p class="modal-subtitle">Tablas: <code>inventory</code> · <code>inventory_movements</code> · Realtime activo</p>
+          <p class="modal-subtitle">Tablas: <code>inventory</code> · <code>inventory_batches</code> · <code>inventory_movements</code></p>
         </div>
         <button type="button" id="btn-close-settings" class="icon-btn" aria-label="Cerrar configuración">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
@@ -865,7 +918,7 @@
           </div>
 
           <div class="settings-sql-hint">
-            <span>SQL de <code>inventory</code> (<code>active_ingredient</code>, <code>presentation</code>) e <code>inventory_movements</code></span>
+            <span>SQL de <code>inventory</code>, <code>inventory_batches</code> e <code>inventory_movements</code></span>
             <button type="button" id="btn-copy-sql" class="link-btn">Copiar script SQL</button>
           </div>
 
